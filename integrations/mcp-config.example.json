@@ -3,7 +3,7 @@
     "point2ai": {
       "command": "node",
       "args": [
-        "/Users/duduk/codes/point2ai/packages/cli/dist/index.js",
+        "<POINT2AI_REPO>/packages/cli/dist/index.js",
         "mcp"
       ]
     }

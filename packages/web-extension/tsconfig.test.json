@@ -8,5 +8,5 @@
     "rootDir": ".",
     "noEmit": false
   },
-  "include": ["src/selector.ts", "test/*.test.ts"]
+  "include": ["src/selector.ts", "src/messages.ts", "src/utils.ts", "test/*.test.ts"]
 }

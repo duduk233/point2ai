@@ -1,9 +1,30 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHubServer, encodePng } from '../src/index.js';
+
+function rawGetStatus(baseUrl: string, rawPath: string): Promise<number> {
+  const parsed = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: Number(parsed.port),
+        path: rawPath,
+        method: 'GET',
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 function makePng(): Buffer {
   const pixels = new Uint8Array(8 * 8 * 3).fill(128);
@@ -121,6 +142,81 @@ test('Hub HTTP server handles CORS, staging, batch CRUD, latest markdown, and an
     const getRes = await fetch(`${url}/api/batches/${createJson.batch.id}`);
     assert.equal(getRes.status, 200);
 
+    // GET /api/batches/:id?format=markdown
+    const getMdRes = await fetch(`${url}/api/batches/${createJson.batch.id}?format=markdown`);
+    assert.equal(getMdRes.status, 200);
+    assert.match(getMdRes.headers.get('content-type') ?? '', /text\/markdown/);
+    const getMdText = await getMdRes.text();
+    assert.match(getMdText, /Fix header gap/);
+
+    // Image batch + asset serving (original.png & crops/item-1.png)
+    const imgBatchRes = await fetch(`${url}/api/batches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'image',
+        context: {
+          source: 'capture',
+          sourceLabel: 'desktop-window.png',
+          width: 8,
+          height: 8,
+          dpr: 1,
+        },
+        originalImageBase64: png.toString('base64'),
+        items: [
+          {
+            note: 'Align primary button',
+            target: {
+              kind: 'image',
+              shape: 'box',
+              px: { x: 1, y: 1, w: 4, h: 4 },
+              norm: { x: 0.125, y: 0.125, w: 0.5, h: 0.5 },
+            },
+          },
+        ],
+      }),
+    });
+    assert.equal(imgBatchRes.status, 201);
+    const imgBatchJson = (await imgBatchRes.json()) as {
+      ok: boolean;
+      batch: { id: string };
+    };
+
+    const origAssetRes = await fetch(
+      `${url}/api/batches/${imgBatchJson.batch.id}/assets/original.png`,
+    );
+    assert.equal(origAssetRes.status, 200);
+    assert.equal(origAssetRes.headers.get('content-type'), 'image/png');
+    const origAssetBuf = Buffer.from(await origAssetRes.arrayBuffer());
+    assert.equal(origAssetBuf.equals(png), true);
+
+    const cropAssetRes = await fetch(
+      `${url}/api/batches/${imgBatchJson.batch.id}/assets/crops/item-1.png`,
+    );
+    assert.equal(cropAssetRes.status, 200);
+    assert.equal(cropAssetRes.headers.get('content-type'), 'image/png');
+    const cropAssetBuf = Buffer.from(await cropAssetRes.arrayBuffer());
+    assert.equal(cropAssetBuf.subarray(0, 8).equals(png.subarray(0, 8)), true);
+
+    const missingAssetRes = await fetch(
+      `${url}/api/batches/${imgBatchJson.batch.id}/assets/missing.png`,
+    );
+    assert.equal(missingAssetRes.status, 404);
+
+    // Path traversal & invalid identifier rejection (400)
+    const traversalPaths = [
+      `/api/batches/${imgBatchJson.batch.id}/assets/%2e%2e%2fsecret.png`,
+      `/api/batches/${imgBatchJson.batch.id}/assets/..`,
+      `/api/batches/${imgBatchJson.batch.id}/assets/bad$file.png`,
+      `/api/batches/${imgBatchJson.batch.id}/assets/crops/%2e%2e%2foriginal.png`,
+      `/api/batches/bad..id/assets/original.png`,
+      `/api/batches/${imgBatchJson.batch.id}/assets/sub/dir.png`,
+    ];
+    for (const badPath of traversalPaths) {
+      const status = await rawGetStatus(url, badPath);
+      assert.equal(status, 400, `Expected 400 for ${badPath}, got ${status}`);
+    }
+
     // POST /api/batches/:id/resolve
     const resolveRes = await fetch(`${url}/api/batches/${createJson.batch.id}/resolve`, {
       method: 'POST',
@@ -131,11 +227,26 @@ test('Hub HTTP server handles CORS, staging, batch CRUD, latest markdown, and an
     const resolveJson = (await resolveRes.json()) as { ok: boolean; batch: { status: string } };
     assert.equal(resolveJson.batch.status, 'resolved');
 
-    // Fallback HTML on /annotate
+    // GET / Unified M3 Workbench HTML
+    const workbenchRes = await fetch(`${url}/`);
+    assert.equal(workbenchRes.status, 200);
+    assert.match(workbenchRes.headers.get('content-type') ?? '', /text\/html/);
+    const workbenchHtml = await workbenchRes.text();
+    assert.match(workbenchHtml, /point2ai 工作台/);
+    assert.match(workbenchHtml, /rel="icon"/);
+    assert.match(workbenchHtml, /\/annotate/);
+    assert.match(workbenchHtml, /\/api\/batches/);
+
+    // GET /favicon.ico avoids 404
+    const faviconRes = await fetch(`${url}/favicon.ico`);
+    assert.equal(faviconRes.status, 204);
+
+    // Fallback HTML on /annotate links back to /
     const annotRes = await fetch(`${url}/annotate`);
     assert.equal(annotRes.status, 200);
     const html = await annotRes.text();
     assert.match(html, /point2ai/);
+    assert.match(html, /href="\/"/);
   } finally {
     await hub.close();
     await fs.rm(homeDir, { recursive: true, force: true });

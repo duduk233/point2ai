@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   clampBoxToImage,
   clampPointToImage,
+  computePopoverPosition,
   fitImageToViewport,
   imageToScreen,
+  isMacPlatform,
   movePoint,
   moveRect,
   rectFromDrag,
@@ -135,4 +137,34 @@ test('zoomAroundPoint keeps anchor image point stationary on screen', () => {
   const afterScreen = imageToScreen(beforeImg, zoomed);
   assert.equal(zoomed.scale, 2);
   assert.deepEqual(afterScreen, anchorScreen);
+});
+
+test('computePopoverPosition respects rightObstruction when narrow overlay rail is open', () => {
+  const pos = computePopoverPosition({
+    anchorRect: { left: 380, top: 180, width: 120, height: 80 },
+    popoverSize: { width: 300, height: 180 },
+    viewportSize: { width: 820, height: 745 },
+    rightObstruction: 280,
+  });
+  // Available right boundary is 820 - 12 - 280 = 528.
+  // Placing right (380 + 120 + 14 = 514, +300 = 814) exceeds 528, so it flips left:
+  // 380 - 300 - 14 = 66, well clear of the 280px overlay rail.
+  assert.equal(pos.x, 66);
+  assert.equal(pos.y, 180);
+
+  // Even if anchor is near left edge and flips below, left is clamped below 528 - 300 = 228
+  const clampedPos = computePopoverPosition({
+    anchorRect: { left: 260, top: 180, width: 180, height: 80 },
+    popoverSize: { width: 300, height: 180 },
+    viewportSize: { width: 820, height: 745 },
+    rightObstruction: 280,
+  });
+  assert.ok(clampedPos.x + 300 <= 820 - 12 - 280);
+});
+
+test('isMacPlatform detects macOS vs Windows/Linux accurately', () => {
+  assert.equal(isMacPlatform('MacIntel', ''), true);
+  assert.equal(isMacPlatform('macOS', ''), true);
+  assert.equal(isMacPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0)'), false);
+  assert.equal(isMacPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)'), false);
 });

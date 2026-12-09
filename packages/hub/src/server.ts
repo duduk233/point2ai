@@ -12,9 +12,12 @@ import {
 } from '@point2ai/protocol';
 import { copyToClipboard } from './clipboard.js';
 import { resolveHubConfig } from './config.js';
+import { renderWorkbenchHtml } from './dashboard.js';
 import { BatchStore, BatchValidationError, decodeBase64Image } from './store.js';
 
 const MAX_JSON_BODY_BYTES = 30 * 1024 * 1024; // 30MB
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 
 const CORS_ORIGIN_PATTERNS = [
   /^chrome-extension:\/\/.+$/,
@@ -196,14 +199,30 @@ function renderFallbackAnnotatorHtml(): string {
       font-weight: 500;
       margin-bottom: 12px;
     }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 999px;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      background: var(--primary);
+      color: var(--on-primary);
+    }
     img { max-width: 100%; border-radius: 12px; border: 1px solid var(--outline-variant); margin-top: 12px; }
   </style>
 </head>
 <body>
   <main class="card">
     <span class="badge">point2ai Hub</span>
-    <h1>Annotator UI 尚未构建</h1>
-    <p>当前未检测到 <code>packages/annotator/dist/index.html</code>。请运行 <code>npm run build --workspace=@point2ai/annotator</code> 后刷新页面。</p>
+    <h1>图像批注画布尚未构建</h1>
+    <p>当前未检测到 <code>packages/annotator/dist/index.html</code>。请在仓库根目录运行 <code>npm run build --workspace=@point2ai/annotator</code>（或 <code>npm run build</code>）后刷新本页。</p>
+    <div class="actions">
+      <a class="btn" href="/">← 返回 point2ai 工作台</a>
+    </div>
     <div id="stage-preview"></div>
   </main>
   <script>
@@ -231,6 +250,77 @@ function parseModeParam(raw: string | null): AnnotationMode | undefined {
 function parseStatusParam(raw: string | null): BatchStatus | undefined {
   if (raw === 'open' || raw === 'resolved') return raw;
   return undefined;
+}
+
+function safeDecodeParam(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function sendBatchResponse(
+  res: ServerResponse,
+  batch: Parameters<typeof formatBatchMarkdown>[0],
+  format: 'json' | 'markdown',
+): void {
+  const markdown = formatBatchMarkdown(batch);
+  if (format === 'markdown') {
+    sendText(res, 200, 'text/markdown; charset=utf-8', markdown);
+    return;
+  }
+  sendJson(res, 200, { ok: true, batch, markdown });
+}
+
+async function serveBatchAsset(
+  res: ServerResponse,
+  homeDir: string,
+  rawId: string,
+  rawFile: string,
+  isCrop: boolean,
+): Promise<void> {
+  const id = safeDecodeParam(rawId);
+  const file = safeDecodeParam(rawFile);
+
+  if (
+    !id ||
+    !file ||
+    !SAFE_ID_RE.test(id) ||
+    !SAFE_FILENAME_RE.test(file) ||
+    file === '.' ||
+    file === '..' ||
+    file.includes('..')
+  ) {
+    sendJson(res, 400, { ok: false, error: 'Invalid batch asset identifier' });
+    return;
+  }
+
+  const batchAssetRoot = path.resolve(homeDir, 'assets', id);
+  const target = isCrop
+    ? path.resolve(batchAssetRoot, 'crops', file)
+    : path.resolve(batchAssetRoot, file);
+
+  if (!target.startsWith(`${batchAssetRoot}${path.sep}`)) {
+    sendJson(res, 400, { ok: false, error: 'Invalid batch asset path' });
+    return;
+  }
+
+  try {
+    const stat = await fs.stat(target);
+    if (!stat.isFile()) {
+      sendJson(res, 404, { ok: false, error: 'Asset not found' });
+      return;
+    }
+    const data = await fs.readFile(target);
+    sendText(res, 200, 'image/png', data);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      sendJson(res, 404, { ok: false, error: 'Asset not found' });
+      return;
+    }
+    throw err;
+  }
 }
 
 async function tryServeAnnotatorAsset(
@@ -287,6 +377,15 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
     }
 
     try {
+      const rawPath = (req.url ?? '/').split('?')[0] ?? '/';
+      if (
+        /^\/api\/batches\/[^/]+\/assets(?:\/|$)/.test(rawPath) &&
+        (rawPath.includes('..') || rawPath.includes('\\'))
+      ) {
+        sendJson(res, 400, { ok: false, error: 'Invalid batch asset path' });
+        return;
+      }
+
       const url = new URL(req.url ?? '/', `http://${host}:${activePort || 80}`);
       const pathname = url.pathname;
       const method = req.method ?? 'GET';
@@ -330,12 +429,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
           sendJson(res, 404, { ok: false, error: 'No matching batch found' });
           return;
         }
-        const markdown = formatBatchMarkdown(batch);
-        if (format === 'markdown') {
-          sendText(res, 200, 'text/markdown; charset=utf-8', markdown);
-          return;
-        }
-        sendJson(res, 200, { ok: true, batch, markdown });
+        sendBatchResponse(res, batch, format);
         return;
       }
 
@@ -370,16 +464,41 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         return;
       }
 
+      // GET /api/batches/:id/assets/crops/:file
+      const cropAssetMatch = pathname.match(/^\/api\/batches\/([^/]+)\/assets\/crops\/([^/]+)$/);
+      if (method === 'GET' && cropAssetMatch?.[1] && cropAssetMatch[2]) {
+        await serveBatchAsset(res, store.homeDir, cropAssetMatch[1], cropAssetMatch[2], true);
+        return;
+      }
+
+      // GET /api/batches/:id/assets/:file
+      const assetMatch = pathname.match(/^\/api\/batches\/([^/]+)\/assets\/([^/]+)$/);
+      if (method === 'GET' && assetMatch?.[1] && assetMatch[2]) {
+        await serveBatchAsset(res, store.homeDir, assetMatch[1], assetMatch[2], false);
+        return;
+      }
+
+      // Reject malformed /api/batches/:id/assets/... paths
+      if (method === 'GET' && /^\/api\/batches\/[^/]+\/assets(?:\/.*)?$/.test(pathname)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid batch asset path' });
+        return;
+      }
+
       // GET /api/batches/:id
       const batchMatch = pathname.match(/^\/api\/batches\/([^/]+)$/);
       if (method === 'GET' && batchMatch?.[1]) {
-        const id = decodeURIComponent(batchMatch[1]);
+        const id = safeDecodeParam(batchMatch[1]);
+        if (!id) {
+          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' });
+          return;
+        }
         const batch = await store.getBatch(id);
         if (!batch) {
           sendJson(res, 404, { ok: false, error: 'Batch not found' });
           return;
         }
-        sendJson(res, 200, { ok: true, batch, markdown: formatBatchMarkdown(batch) });
+        const format = url.searchParams.get('format') === 'markdown' ? 'markdown' : 'json';
+        sendBatchResponse(res, batch, format);
         return;
       }
 
@@ -427,8 +546,21 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         return;
       }
 
+      // GET / -> Unified M3 Workbench
+      if (method === 'GET' && pathname === '/') {
+        sendText(res, 200, 'text/html; charset=utf-8', renderWorkbenchHtml());
+        return;
+      }
+
+      // GET /favicon.ico -> avoid noisy 404s in browser consoles
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
       // GET /annotate & static assets under packages/annotator/dist
-      if (method === 'GET' && (pathname === '/annotate' || pathname === '/annotate/' || pathname === '/')) {
+      if (method === 'GET' && (pathname === '/annotate' || pathname === '/annotate/')) {
         const served = await tryServeAnnotatorAsset(res, annotatorDistDir, 'index.html');
         if (!served) {
           sendText(res, 200, 'text/html; charset=utf-8', renderFallbackAnnotatorHtml());
@@ -481,6 +613,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         if (err) reject(err);
         else resolve();
       });
+      server.closeAllConnections?.();
     });
 
   return {

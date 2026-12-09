@@ -1,6 +1,7 @@
 export const CONTENT_STYLES = `
 :host {
   all: initial;
+  cursor: default;
   --md-sys-color-primary: #0B57D0;
   --md-sys-color-on-primary: #FFFFFF;
   --md-sys-color-primary-container: #D3E3FD;
@@ -55,8 +56,9 @@ export const CONTENT_STYLES = `
 .p2a-root {
   position: fixed;
   inset: 0;
-  z-index: 2147483646;
+  z-index: 2147483647;
   pointer-events: none;
+  cursor: default;
 }
 
 .p2a-hover-box {
@@ -81,7 +83,7 @@ export const CONTENT_STYLES = `
   border-radius: 9999px;
   box-shadow: var(--md-sys-elevation-2);
   white-space: nowrap;
-  max-width: 340px;
+  max-width: min(340px, calc(100vw - 16px));
   overflow: hidden;
   text-overflow: ellipsis;
   display: none;
@@ -89,9 +91,12 @@ export const CONTENT_STYLES = `
 
 .p2a-item-box {
   position: fixed;
+  left: 0;
+  top: 0;
   pointer-events: none;
   border: 1.5px dashed color-mix(in srgb, var(--md-sys-color-primary) 72%, transparent);
   border-radius: 6px;
+  will-change: transform;
 }
 
 .p2a-item-box.active {
@@ -103,6 +108,8 @@ export const CONTENT_STYLES = `
 
 .p2a-pin {
   position: fixed;
+  left: 0;
+  top: 0;
   pointer-events: auto;
   width: 26px;
   height: 26px;
@@ -117,13 +124,14 @@ export const CONTENT_STYLES = `
   justify-content: center;
   cursor: pointer;
   box-shadow: var(--md-sys-elevation-2);
-  transform: translate(-50%, -50%);
-  transition: transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  will-change: transform;
+  transform: translate3d(var(--p2a-x, 0px), var(--p2a-y, 0px), 0) translate(-50%, -50%);
+  transition: box-shadow 120ms cubic-bezier(0.2, 0, 0, 1);
   padding: 0;
 }
 
 .p2a-pin:hover {
-  transform: translate(-50%, -50%) scale(1.1);
+  transform: translate3d(var(--p2a-x, 0px), var(--p2a-y, 0px), 0) translate(-50%, -50%) scale(1.1);
 }
 
 .p2a-pin.active {
@@ -133,7 +141,9 @@ export const CONTENT_STYLES = `
 .p2a-popover {
   position: fixed;
   pointer-events: auto;
+  cursor: default;
   width: 320px;
+  max-width: calc(100vw - 24px);
   background: var(--md-sys-color-surface-container-low);
   color: var(--md-sys-color-on-surface);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -196,9 +206,10 @@ export const CONTENT_STYLES = `
 
 .p2a-textarea {
   width: 100%;
-  min-height: 74px;
+  min-height: 76px;
   max-height: 180px;
-  resize: vertical;
+  resize: none;
+  cursor: text;
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -221,11 +232,28 @@ export const CONTENT_STYLES = `
   box-shadow: 0 0 0 1px var(--md-sys-color-error);
 }
 
+.p2a-error-text {
+  display: none;
+  font-size: 12px;
+  color: var(--md-sys-color-error);
+  margin-top: -4px;
+}
+
+.p2a-error-text.show {
+  display: block;
+}
+
 .p2a-popover-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.p2a-popover-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .p2a-btn {
@@ -246,7 +274,7 @@ export const CONTENT_STYLES = `
 }
 
 .p2a-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: default;
 }
 
@@ -293,6 +321,7 @@ export const CONTENT_STYLES = `
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
+  cursor: default;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -319,6 +348,7 @@ export const CONTENT_STYLES = `
   height: 8px;
   border-radius: 9999px;
   background: var(--md-sys-color-primary);
+  flex-shrink: 0;
 }
 
 .p2a-divider {
@@ -359,6 +389,7 @@ export const CONTENT_STYLES = `
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
+  cursor: default;
   background: var(--md-sys-color-inverse-surface);
   color: var(--md-sys-color-inverse-on-surface);
   padding: 10px 16px;
@@ -374,5 +405,24 @@ export const CONTENT_STYLES = `
 
 .p2a-snackbar.show {
   display: inline-flex;
+}
+
+@media (max-width: 540px) {
+  .p2a-hud {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 20px;
+    padding: 8px 12px;
+    gap: 6px 10px;
+    bottom: 12px;
+  }
+
+  .p2a-divider {
+    display: none;
+  }
+
+  .p2a-snackbar {
+    bottom: 108px;
+  }
 }
 `;

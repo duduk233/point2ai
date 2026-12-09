@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,9 +13,9 @@ import {
 } from '@point2ai/hub';
 import { startMcpStdioServer } from '@point2ai/mcp';
 import {
-  formatBatchListMarkdown,
   formatBatchMarkdown,
   type AnnotationMode,
+  type BatchSummary,
 } from '@point2ai/protocol';
 
 const execFileAsync = promisify(execFile);
@@ -73,22 +74,24 @@ export function parseArgs(argv: string[]): ParsedArgs {
 }
 
 function getHelpText(): string {
-  return `point2ai — Cross-stack in-place UI annotation CLI
+  return `point2ai — 跨技术栈原地 UI 批注工具
 
-Usage:
+用法:
   point2ai <command> [options]
 
-Commands:
-  start [--port 4242]                     Start the local Hub HTTP server
-  status [--port 4242]                    Show Hub health and local batch summary
-  capture [--interactive|--window|--full] Capture screenshot (macOS) & open Annotator
-  annotate [imagePath]                    Open Annotator (optionally staging an image)
-  latest [--json] [--only-open] [--copy]  Print the latest annotation batch
-  list [--limit 10] [--open] [--mode web|image]  List recorded annotation batches
-  show <id> [--json]                      Show a specific batch by ID
-  resolve [id]                            Mark a batch (or latest open) as resolved
-  mcp                                     Start the stdio JSON-RPC MCP server
-  help                                    Show this help message`;
+命令:
+  setup (doctor)                           检查构建产物与服务状态，输出 MCP / 浏览器扩展接入配置
+  start [--port 4242] [--daemon]           启动本地 Hub（工作台 / 与图像画布 /annotate）
+  stop [--port 4242]                       停止后台运行的 Hub 服务
+  status [--port 4242]                     查看 Hub 健康状态与本地待处理批注数
+  capture [--interactive|--window|--full]  macOS 截图并自动打开图像批注画布
+  annotate [imagePath]                     打开图像批注画布（可选直接载入本地图片）
+  latest [--json] [--only-open] [--copy]   输出最新批注批次
+  list [--limit 10] [--open] [--mode web|image] [--json]  列出批注批次
+  show <id> [--json]                       查看指定 ID 的批注详情
+  resolve [id]                             将指定批次（或最新待处理批次）标记为已完成
+  mcp                                      启动 stdio JSON-RPC MCP Server
+  help                                     显示帮助信息`;
 }
 
 function resolvePortFlag(flags: Record<string, string | boolean>, fallbackPort: number): number {
@@ -105,6 +108,74 @@ function resolvePortFlag(flags: Record<string, string | boolean>, fallbackPort: 
 function resolveModeFlag(flags: Record<string, string | boolean>): AnnotationMode | undefined {
   const raw = flags.mode;
   return raw === 'web' || raw === 'image' ? raw : undefined;
+}
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+function resolveRepoRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i += 1) {
+    if (
+      existsSync(path.join(dir, 'packages', 'cli', 'package.json')) &&
+      existsSync(path.join(dir, 'packages', 'hub', 'package.json'))
+    ) {
+      return safeRealpath(dir);
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return safeRealpath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'));
+}
+
+function resolveCliEntryPath(): string {
+  const siblingIndex = fileURLToPath(new URL('./index.js', import.meta.url));
+  if (existsSync(siblingIndex)) {
+    return safeRealpath(siblingIndex);
+  }
+  const repoRoot = resolveRepoRoot();
+  return safeRealpath(path.join(repoRoot, 'packages', 'cli', 'dist', 'index.js'));
+}
+
+function getWebShortcutForPlatform(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P';
+}
+
+function getPidFilePath(homeDir: string): string {
+  return path.join(homeDir, 'hub.pid');
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readPidFile(pidFile: string): Promise<number | null> {
+  try {
+    const raw = await fs.readFile(pidFile, 'utf8');
+    const pid = Number.parseInt(raw.trim(), 10);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+async function removePidFileIfMatches(pidFile: string, expectedPid: number): Promise<void> {
+  const current = await readPidFile(pidFile);
+  if (current === expectedPid) {
+    await fs.rm(pidFile, { force: true }).catch(() => undefined);
+  }
 }
 
 async function checkHubHealth(
@@ -126,12 +197,11 @@ async function checkHubHealth(
   }
 }
 
-async function ensureHubRunning(port: number): Promise<void> {
-  if (await checkHubHealth(port)) {
-    return;
-  }
+async function spawnBackgroundHub(port: number, homeDir: string): Promise<number | undefined> {
+  await fs.mkdir(homeDir, { recursive: true });
+  const cliEntry = resolveCliEntryPath();
+  const pidFile = getPidFilePath(homeDir);
 
-  const cliEntry = fileURLToPath(new URL('./index.js', import.meta.url));
   const child = spawn(process.execPath, [cliEntry, 'start', '--port', String(port)], {
     detached: true,
     stdio: 'ignore',
@@ -139,15 +209,29 @@ async function ensureHubRunning(port: number): Promise<void> {
   });
   child.unref();
 
-  const deadline = Date.now() + 4000;
+  if (child.pid) {
+    await fs.writeFile(pidFile, `${child.pid}\n`, 'utf8');
+  }
+
+  const deadline = Date.now() + 4500;
   while (Date.now() < deadline) {
     if (await checkHubHealth(port)) {
-      return;
+      return child.pid;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
 
-  throw new Error(`Timed out waiting for point2ai Hub to listen on 127.0.0.1:${port}`);
+  if (child.pid) {
+    await removePidFileIfMatches(pidFile, child.pid);
+  }
+  throw new Error(`等待 point2ai Hub 启动超时 (127.0.0.1:${port})`);
+}
+
+async function ensureHubRunning(port: number, homeDir: string): Promise<void> {
+  if (await checkHubHealth(port)) {
+    return;
+  }
+  await spawnBackgroundHub(port, homeDir);
 }
 
 async function openUrlInBrowser(url: string, io: CliIo): Promise<void> {
@@ -165,7 +249,7 @@ async function openUrlInBrowser(url: string, io: CliIo): Promise<void> {
       return;
     }
   } catch {
-    io.stderr(`Could not open browser automatically. Open manually: ${url}`);
+    io.stderr(`未能自动打开浏览器，请手动访问: ${url}`);
   }
 }
 
@@ -185,20 +269,185 @@ async function stageImageFileToHub(
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Failed to stage image (${res.status}): ${text}`);
+    throw new Error(`暂存图片失败 (${res.status}): ${text}`);
   }
   const data = (await res.json()) as { stageId: string; url: string };
   return data;
 }
 
+function charDisplayWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe6f) ||
+    (code >= 0xff01 && code <= 0xff60) ||
+    (code >= 0x1f300 && code <= 0x1faff)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += charDisplayWidth(ch);
+  }
+  return width;
+}
+
+function truncateDisplay(text: string, maxWidth: number): string {
+  if (displayWidth(text) <= maxWidth) return text;
+  let out = '';
+  let w = 0;
+  for (const ch of text) {
+    const cw = charDisplayWidth(ch);
+    if (w + cw > Math.max(1, maxWidth - 1)) {
+      return `${out}…`;
+    }
+    out += ch;
+    w += cw;
+  }
+  return out;
+}
+
+function padDisplay(text: string, targetWidth: number, alignRight = false): string {
+  const w = displayWidth(text);
+  const pad = Math.max(0, targetWidth - w);
+  return alignRight ? `${' '.repeat(pad)}${text}` : `${text}${' '.repeat(pad)}`;
+}
+
+export function formatBatchListTable(summaries: BatchSummary[]): string {
+  if (summaries.length === 0) {
+    return '暂无批注记录。';
+  }
+
+  const rows = summaries.map((s) => ({
+    id: s.id,
+    mode: s.mode === 'web' ? '网页' : '图像',
+    status: s.status === 'open' ? '待处理' : '已完成',
+    count: String(s.itemCount),
+    target: truncateDisplay(s.targetLabel.replace(/\s+/g, ' '), 30),
+    note: truncateDisplay((s.previewNotes[0] ?? '').replace(/\s+/g, ' '), 36),
+  }));
+
+  const headers = {
+    id: 'ID',
+    mode: '模式',
+    status: '状态',
+    count: '条数',
+    target: '目标',
+    note: '首条批注',
+  };
+
+  const wId = Math.max(displayWidth(headers.id), ...rows.map((r) => displayWidth(r.id)));
+  const wMode = Math.max(displayWidth(headers.mode), ...rows.map((r) => displayWidth(r.mode)));
+  const wStatus = Math.max(displayWidth(headers.status), ...rows.map((r) => displayWidth(r.status)));
+  const wCount = Math.max(displayWidth(headers.count), ...rows.map((r) => displayWidth(r.count)));
+  const wTarget = Math.max(displayWidth(headers.target), ...rows.map((r) => displayWidth(r.target)));
+
+  const formatRow = (r: typeof headers): string =>
+    [
+      padDisplay(r.id, wId),
+      padDisplay(r.mode, wMode),
+      padDisplay(r.status, wStatus),
+      padDisplay(r.count, wCount, true),
+      padDisplay(r.target, wTarget),
+      r.note,
+    ].join('  ');
+
+  const lines = [
+    formatRow(headers),
+    `${'-'.repeat(wId)}  ${'-'.repeat(wMode)}  ${'-'.repeat(wStatus)}  ${'-'.repeat(wCount)}  ${'-'.repeat(wTarget)}  ${'-'.repeat(16)}`,
+    ...rows.map(formatRow),
+  ];
+
+  return lines.join('\n');
+}
+
+async function runSetupCommand(port: number, homeDir: string, io: CliIo): Promise<number> {
+  const repoRoot = resolveRepoRoot();
+  const cliDistEntry = safeRealpath(path.join(repoRoot, 'packages', 'cli', 'dist', 'index.js'));
+  const webExtensionDistDir = safeRealpath(path.join(repoRoot, 'packages', 'web-extension', 'dist'));
+
+  const artifacts = [
+    { name: 'hub', path: path.join(repoRoot, 'packages', 'hub', 'dist', 'index.js') },
+    { name: 'mcp', path: path.join(repoRoot, 'packages', 'mcp', 'dist', 'index.js') },
+    { name: 'annotator', path: path.join(repoRoot, 'packages', 'annotator', 'dist', 'index.html') },
+    {
+      name: 'web-extension',
+      path: path.join(repoRoot, 'packages', 'web-extension', 'dist', 'manifest.json'),
+    },
+  ];
+
+  const homeExists = existsSync(homeDir);
+  const health = await checkHubHealth(port);
+  const shortcut = getWebShortcutForPlatform();
+
+  io.stdout('point2ai 环境检查与接入配置');
+  io.stdout('');
+  io.stdout('[构建产物]');
+  let missingCount = 0;
+  for (const item of artifacts) {
+    const ok = existsSync(item.path);
+    if (!ok) missingCount += 1;
+    const mark = ok ? '✓' : '✗';
+    const statusLabel = ok ? item.path : `缺失 (${item.path})`;
+    io.stdout(`  ${mark} ${padDisplay(item.name, 14)} ${statusLabel}`);
+  }
+  if (missingCount > 0) {
+    io.stdout('  提示: 存在未构建产物，请在仓库根目录执行 `npm run build`。');
+  }
+
+  io.stdout('');
+  io.stdout('[本地环境]');
+  io.stdout(`  • POINT2AI_HOME  ${homeDir} (${homeExists ? '已存在' : '首次写入时自动创建'})`);
+  if (health) {
+    io.stdout(
+      `  • Hub 服务       运行中 http://127.0.0.1:${health.port}/ (待处理: ${health.openCount})`,
+    );
+  } else {
+    io.stdout(`  • Hub 服务       未运行 (端口 ${port}，可执行 \`point2ai start --daemon\` 启动)`);
+  }
+
+  const mcpSnippet = {
+    mcpServers: {
+      point2ai: {
+        command: 'node',
+        args: [cliDistEntry, 'mcp'],
+      },
+    },
+  };
+
+  io.stdout('');
+  io.stdout('[1. MCP 配置（可直接粘贴到 Antigravity / OpenCode / Claude Code / Cursor）]');
+  io.stdout(JSON.stringify(mcpSnippet, null, 2));
+
+  io.stdout('');
+  io.stdout('[2. Chrome / Edge 网页批注扩展]');
+  io.stdout(`  • 扩展加载目录: ${webExtensionDistDir}`);
+  io.stdout(`  • 页面拾取快捷键: ${shortcut}`);
+  io.stdout('  • 加载步骤: 打开 chrome://extensions/ -> 开启「开发者模式」->「加载已解压的扩展程序」');
+
+  io.stdout('');
+  io.stdout('[3. 常用启动命令]');
+  io.stdout(`  node ${cliDistEntry} start --daemon`);
+  io.stdout(`  node ${cliDistEntry} stop`);
+  return 0;
+}
+
 async function runCaptureCommand(
   flags: Record<string, string | boolean>,
   port: number,
+  homeDir: string,
   io: CliIo,
 ): Promise<number> {
   if (process.platform !== 'darwin') {
     io.stderr(
-      'Native screencapture is only supported on macOS. Use `point2ai annotate <imagePath>` instead.',
+      '原生系统截图仅支持 macOS；其他平台请使用 `point2ai annotate <imagePath>` 或打开画布贴图。',
     );
     return 1;
   }
@@ -214,25 +463,26 @@ async function runCaptureCommand(
     try {
       await execFileAsync('screencapture', captureArgs);
     } catch {
-      io.stdout('Capture cancelled.');
+      io.stdout('已取消截图。');
       return 0;
     }
 
     try {
       const stat = await fs.stat(tmpPng);
       if (stat.size === 0) {
-        io.stdout('Capture cancelled.');
+        io.stdout('已取消截图。');
         return 0;
       }
     } catch {
-      io.stdout('Capture cancelled.');
+      io.stdout('已取消截图。');
       return 0;
     }
 
-    await ensureHubRunning(port);
+    await ensureHubRunning(port, homeDir);
     const staged = await stageImageFileToHub(port, tmpPng, 'screencapture.png');
     const targetUrl = `http://127.0.0.1:${port}${staged.url}`;
-    io.stdout(`Staged screenshot (${staged.stageId}). Opening ${targetUrl}`);
+    io.stdout(`截图已就绪，正在打开批注画布: ${targetUrl}`);
+    io.stdout('提示: 在画布中框选或点选目标并写好批注，点击「提交」即可同步给 AI 工具。');
     await openUrlInBrowser(targetUrl, io);
     return 0;
   } finally {
@@ -254,7 +504,27 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
   const store = new BatchStore({ homeDir: cfg.homeDir, maxBatches: cfg.maxBatches });
 
   switch (command) {
+    case 'setup':
+    case 'doctor':
+      return runSetupCommand(port, cfg.homeDir, io);
+
     case 'start': {
+      if (flags.daemon) {
+        const existing = await checkHubHealth(port);
+        if (existing) {
+          io.stdout(
+            `Hub 已在运行: http://127.0.0.1:${existing.port}/ (待处理: ${existing.openCount})`,
+          );
+          return 0;
+        }
+        const pid = await spawnBackgroundHub(port, cfg.homeDir);
+        io.stdout(`point2ai Hub 已在后台启动${pid ? ` (PID ${pid})` : ''}`);
+        io.stdout(`工作台:   http://127.0.0.1:${port}/`);
+        io.stdout(`批注画布: http://127.0.0.1:${port}/annotate`);
+        io.stdout(`数据目录: ${cfg.homeDir}`);
+        return 0;
+      }
+
       const hub = createHubServer({
         port,
         homeDir: cfg.homeDir,
@@ -263,13 +533,25 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
         store,
       });
       const info = await hub.listen();
-      io.stdout(`point2ai Hub listening on ${info.url}`);
-      io.stdout(`Annotator UI: ${info.url}/annotate`);
-      io.stdout(`Home directory: ${store.homeDir}`);
+      const pidFile = getPidFilePath(store.homeDir);
+      await fs.mkdir(store.homeDir, { recursive: true });
+      await fs.writeFile(pidFile, `${process.pid}\n`, 'utf8');
+
+      io.stdout(`point2ai Hub 已启动: ${info.url}/`);
+      io.stdout(`工作台:   ${info.url}/`);
+      io.stdout(`批注画布: ${info.url}/annotate`);
+      io.stdout(`数据目录: ${store.homeDir}`);
 
       await new Promise<void>((resolve) => {
+        let shuttingDown = false;
         const shutdown = () => {
-          hub.close().finally(resolve);
+          if (shuttingDown) return;
+          shuttingDown = true;
+          removePidFileIfMatches(pidFile, process.pid)
+            .catch(() => undefined)
+            .finally(() => {
+              hub.close().finally(resolve);
+            });
         };
         process.once('SIGINT', shutdown);
         process.once('SIGTERM', shutdown);
@@ -277,34 +559,67 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
       return 0;
     }
 
+    case 'stop': {
+      const pidFile = getPidFilePath(cfg.homeDir);
+      const pid = await readPidFile(pidFile);
+      if (!pid) {
+        const health = await checkHubHealth(port);
+        if (health) {
+          io.stderr(
+            `端口 ${health.port} 上仍有 Hub 在运行，但未找到 PID 文件 (${pidFile})，请手动停止对应进程。`,
+          );
+          return 1;
+        }
+        io.stdout('Hub 未在运行（未找到 PID 文件）。');
+        return 0;
+      }
+
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+          throw err;
+        }
+      }
+
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline && isProcessAlive(pid)) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      await fs.rm(pidFile, { force: true });
+      io.stdout(`point2ai Hub 已停止 (PID ${pid})`);
+      return 0;
+    }
+
     case 'status': {
       const health = await checkHubHealth(port);
       if (health) {
         io.stdout(
-          `Hub: running at http://127.0.0.1:${health.port} (open batches: ${health.openCount}, home: ${health.homeDir})`,
+          `Hub 运行中: http://127.0.0.1:${health.port}/ (待处理: ${health.openCount}, 数据目录: ${health.homeDir})`,
         );
       } else {
         const openLocal = await store.listBatches({ status: 'open' });
         io.stdout(
-          `Hub: not running on port ${port} (local open batches: ${openLocal.length}, home: ${store.homeDir})`,
+          `Hub 未运行 (端口 ${port}, 本地待处理: ${openLocal.length}, 数据目录: ${store.homeDir})`,
         );
       }
       return 0;
     }
 
     case 'capture':
-      return runCaptureCommand(flags, port, io);
+      return runCaptureCommand(flags, port, cfg.homeDir, io);
 
     case 'annotate': {
       const imagePath = positionals[1];
-      await ensureHubRunning(port);
+      await ensureHubRunning(port, cfg.homeDir);
       let targetUrl = `http://127.0.0.1:${port}/annotate`;
       if (imagePath) {
         const resolvedPath = path.resolve(imagePath);
         const staged = await stageImageFileToHub(port, resolvedPath);
         targetUrl = `http://127.0.0.1:${port}${staged.url}`;
       }
-      io.stdout(`Opening ${targetUrl}`);
+      io.stdout(`正在打开批注画布: ${targetUrl}`);
       await openUrlInBrowser(targetUrl, io);
       return 0;
     }
@@ -336,19 +651,23 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
       const mode = resolveModeFlag(flags);
 
       const summaries = await store.listBatches({ limit, status, mode });
-      io.stdout(formatBatchListMarkdown(summaries));
+      if (flags.json) {
+        io.stdout(JSON.stringify(summaries, null, 2));
+        return 0;
+      }
+      io.stdout(formatBatchListTable(summaries));
       return 0;
     }
 
     case 'show': {
       const id = positionals[1];
       if (!id) {
-        io.stderr('Usage: point2ai show <id> [--json]');
+        io.stderr('用法: point2ai show <id> [--json]');
         return 1;
       }
       const batch = await store.getBatch(id);
       if (!batch) {
-        io.stderr(`Batch not found: ${id}`);
+        io.stderr(`未找到批注批次: ${id}`);
         return 1;
       }
       const output = flags.json ? JSON.stringify(batch, null, 2) : formatBatchMarkdown(batch);
@@ -360,10 +679,10 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
       const id = positionals[1];
       const updated = await store.resolveBatch(id, 'cli');
       if (!updated) {
-        io.stderr(id ? `Batch not found: ${id}` : 'No open batch found to resolve.');
+        io.stderr(id ? `未找到批注批次: ${id}` : '没有可标记完成的待处理批注。');
         return 1;
       }
-      io.stdout(`Resolved ${updated.id} (${updated.status})`);
+      io.stdout(`Resolved ${updated.id} (${updated.status}) · 已标记完成`);
       return 0;
     }
 
@@ -378,7 +697,7 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
     }
 
     default:
-      io.stderr(`Unknown command: ${command}`);
+      io.stderr(`未知命令: ${command}`);
       io.stdout(getHelpText());
       return 1;
   }

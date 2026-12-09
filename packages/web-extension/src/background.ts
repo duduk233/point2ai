@@ -10,6 +10,7 @@ import {
   type SubmitBatchMessageResponse,
   type ToggleResponse,
 } from './messages.js';
+import { RESTRICTED_PAGE_GUIDANCE, formatToggleError, isRestrictedPageUrl } from './utils.js';
 
 async function getHubPort(): Promise<number> {
   try {
@@ -20,7 +21,11 @@ async function getHubPort(): Promise<number> {
   }
 }
 
-async function togglePickerInTab(tabId: number): Promise<ToggleResponse> {
+async function togglePickerInTab(tabId: number, tabUrl?: string): Promise<ToggleResponse> {
+  if (isRestrictedPageUrl(tabUrl)) {
+    return { ok: false, error: RESTRICTED_PAGE_GUIDANCE };
+  }
+
   try {
     const res = (await chrome.tabs.sendMessage(tabId, {
       type: 'POINT2AI_TOGGLE',
@@ -38,9 +43,10 @@ async function togglePickerInTab(tabId: number): Promise<ToggleResponse> {
       })) as ToggleResponse | undefined;
       return res ?? { ok: true };
     } catch (err) {
+      const raw = err instanceof Error ? err.message : 'Unable to inject picker into this page';
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to inject picker into this page',
+        error: formatToggleError(raw, tabUrl),
       };
     }
   }
@@ -93,13 +99,19 @@ async function handleSubmitBatch(
         json && 'error' in json && typeof json.error === 'string'
           ? json.error
           : `Hub responded with HTTP ${response.status}`;
-      return { ok: false, error: errorMsg };
+      return {
+        ok: false,
+        offline: false,
+        status: response.status,
+        error: errorMsg,
+      };
     }
 
     return { ok: true, data: json };
   } catch (err) {
     return {
       ok: false,
+      offline: true,
       error: err instanceof Error ? err.message : 'Unable to reach point2ai Hub',
     };
   }
@@ -116,14 +128,26 @@ async function handleCheckHubHealth(portOverride?: number): Promise<HubHealthRes
       signal: AbortSignal.timeout(2000),
     });
     if (!response.ok) {
-      return { ok: false, port, error: `HTTP ${response.status}` };
+      return {
+        ok: false,
+        port,
+        offline: false,
+        status: response.status,
+        error: `HTTP ${response.status}`,
+      };
     }
     const data = (await response.json().catch(() => null)) as {
       ok?: boolean;
       openCount?: number;
     } | null;
     if (!data || data.ok !== true) {
-      return { ok: false, port, error: 'Invalid health payload' };
+      return {
+        ok: false,
+        port,
+        offline: false,
+        status: response.status,
+        error: 'Invalid health payload',
+      };
     }
     return {
       ok: true,
@@ -134,6 +158,7 @@ async function handleCheckHubHealth(portOverride?: number): Promise<HubHealthRes
     return {
       ok: false,
       port,
+      offline: true,
       error: err instanceof Error ? err.message : 'Hub offline',
     };
   }
@@ -142,12 +167,12 @@ async function handleCheckHubHealth(portOverride?: number): Promise<HubHealthRes
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== TOGGLE_COMMAND) return;
   if (typeof tab?.id === 'number') {
-    void togglePickerInTab(tab.id);
+    void togglePickerInTab(tab.id, tab.url);
     return;
   }
   void getActiveTab().then((activeTab) => {
     if (typeof activeTab?.id === 'number') {
-      void togglePickerInTab(activeTab.id);
+      void togglePickerInTab(activeTab.id, activeTab.url);
     }
   });
 });
@@ -162,9 +187,9 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
     void getActiveTab()
       .then((tab) => {
         if (typeof tab?.id !== 'number') {
-          return { ok: false, error: 'No active tab available' } satisfies ToggleResponse;
+          return { ok: false, error: '未找到可用标签页' } satisfies ToggleResponse;
         }
-        return togglePickerInTab(tab.id);
+        return togglePickerInTab(tab.id, tab.url);
       })
       .then(sendResponse);
     return true;

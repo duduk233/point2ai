@@ -1,6 +1,9 @@
 import {
   normalizeRect,
+  type AnnotationBatch,
+  type ImageContext,
   type ImageSourceKind,
+  type ImageTarget,
   type RectPx,
   type SubmitBatchResponse,
   type SubmitImageBatchRequest,
@@ -8,8 +11,10 @@ import {
 import {
   clamp,
   clampPointToImage,
+  computePopoverPosition,
   fitImageToViewport,
   imageToScreen,
+  isMacPlatform,
   movePoint,
   moveRect,
   rectFromDrag,
@@ -23,6 +28,7 @@ import {
 } from './geometry.js';
 
 type ToolMode = 'box' | 'point';
+type PreviewTab = 'summary' | 'markdown';
 
 interface DraftAnnotation {
   id: string;
@@ -30,6 +36,12 @@ interface DraftAnnotation {
   px: RectPx;
   note: string;
   isNewDraft: boolean;
+}
+
+interface UndoEntry {
+  items: DraftAnnotation[];
+  selectedId: string | null;
+  label: string;
 }
 
 interface StagingResponse {
@@ -72,6 +84,18 @@ type ActiveDrag =
 const MIN_BOX_SIZE = 4;
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
+const NARROW_BREAKPOINT = 980;
+const SIDE_RAIL_WIDTH = 280;
+const MAX_UNDO_STACK = 30;
+
+const navWithUAData = navigator as Navigator & { userAgentData?: { platform?: string } };
+const IS_MAC = isMacPlatform(
+  navWithUAData.userAgentData?.platform ?? navigator.platform,
+  navigator.userAgent,
+);
+const SUBMIT_SHORTCUT = IS_MAC ? '⌘↵' : 'Ctrl+Enter';
+const PASTE_SHORTCUT = IS_MAC ? '⌘V' : 'Ctrl+V';
+const UNDO_SHORTCUT = IS_MAC ? '⌘Z' : 'Ctrl+Z';
 
 function mustEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -84,10 +108,9 @@ const el = {
   hubStatus: mustEl<HTMLSpanElement>('hub-status'),
   segBtns: Array.from(document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-tool]')),
   zoomOut: mustEl<HTMLButtonElement>('zoom-out'),
-  zoomFit: mustEl<HTMLButtonElement>('zoom-fit'),
-  zoom100: mustEl<HTMLButtonElement>('zoom-100'),
+  zoomReset: mustEl<HTMLButtonElement>('zoom-reset'),
   zoomIn: mustEl<HTMLButtonElement>('zoom-in'),
-  zoomLabel: mustEl<HTMLSpanElement>('zoom-label'),
+  zoomFit: mustEl<HTMLButtonElement>('zoom-fit'),
   btnToggleMd: mustEl<HTMLButtonElement>('btn-toggle-md'),
   btnToggleRail: mustEl<HTMLButtonElement>('btn-toggle-rail'),
   railCount: mustEl<HTMLSpanElement>('rail-count'),
@@ -97,6 +120,7 @@ const el = {
   canvasStage: mustEl<HTMLElement>('canvas-stage'),
   fileInput: mustEl<HTMLInputElement>('file-input'),
   emptyState: mustEl<HTMLDivElement>('empty-state'),
+  emptyPasteKbd: mustEl<HTMLElement>('empty-paste-kbd'),
   btnBrowseEmpty: mustEl<HTMLButtonElement>('btn-browse-empty'),
   btnPasteEmpty: mustEl<HTMLButtonElement>('btn-paste-empty'),
   dropOverlay: mustEl<HTMLDivElement>('drop-overlay'),
@@ -104,6 +128,7 @@ const el = {
   stageTransform: mustEl<HTMLDivElement>('stage-transform'),
   canvasImage: mustEl<HTMLImageElement>('canvas-image'),
   overlayLayer: mustEl<HTMLDivElement>('overlay-layer'),
+  canvasHints: mustEl<HTMLDivElement>('canvas-hints'),
 
   popover: mustEl<HTMLDivElement>('annotation-popover'),
   popoverIndex: mustEl<HTMLSpanElement>('popover-index'),
@@ -123,6 +148,9 @@ const el = {
 
   mdDialogBackdrop: mustEl<HTMLDivElement>('md-dialog-backdrop'),
   mdDialogMeta: mustEl<HTMLParagraphElement>('md-dialog-meta'),
+  tabSummary: mustEl<HTMLButtonElement>('tab-summary'),
+  tabMarkdown: mustEl<HTMLButtonElement>('tab-markdown'),
+  mdSummaryPanel: mustEl<HTMLDivElement>('md-summary-panel'),
   mdPreviewContent: mustEl<HTMLPreElement>('md-preview-content'),
   mdDialogClose: mustEl<HTMLButtonElement>('md-dialog-close'),
   mdDialogCloseBtn: mustEl<HTMLButtonElement>('md-dialog-close-btn'),
@@ -143,6 +171,7 @@ const state = {
   isSubmitting: false,
 
   items: [] as DraftAnnotation[],
+  undoStack: [] as UndoEntry[],
   selectedId: null as string | null,
   popoverOpenForId: null as string | null,
   editingOriginalNote: '',
@@ -150,11 +179,16 @@ const state = {
 
   lastMarkdown: '',
   lastBatchId: '',
-  railCollapsed: false,
+  lastBatch: null as AnnotationBatch | null,
+  previewTab: 'summary' as PreviewTab,
+  railCollapsed: true,
+  userOpenedRailInNarrow: false,
+  lastIsNarrow: window.innerWidth <= NARROW_BREAKPOINT,
   nextIdSeq: 1,
 };
 
 let snackbarTimer: number | undefined;
+let snackbarActionHandler: (() => void) | null = null;
 let dragEnterDepth = 0;
 
 function imageBounds(): Size2D {
@@ -184,9 +218,20 @@ function sourceKindLabel(source: ImageSourceKind): string {
   return '粘贴';
 }
 
-function showSnackbar(message: string, withMarkdownAction = false): void {
+interface SnackbarAction {
+  label: string;
+  onClick: () => void;
+}
+
+function showSnackbar(message: string, action?: SnackbarAction): void {
   el.snackbarText.textContent = message;
-  el.snackbarAction.hidden = !withMarkdownAction || state.lastMarkdown.length === 0;
+  snackbarActionHandler = action?.onClick ?? null;
+  if (action) {
+    el.snackbarAction.textContent = action.label;
+    el.snackbarAction.hidden = false;
+  } else {
+    el.snackbarAction.hidden = true;
+  }
   el.snackbar.hidden = false;
 
   if (snackbarTimer !== undefined) {
@@ -194,6 +239,7 @@ function showSnackbar(message: string, withMarkdownAction = false): void {
   }
   snackbarTimer = window.setTimeout(() => {
     el.snackbar.hidden = true;
+    snackbarActionHandler = null;
     snackbarTimer = undefined;
   }, 4500);
 }
@@ -216,10 +262,10 @@ async function checkHubHealth(): Promise<void> {
     const res = await fetch('/api/health', { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     el.hubStatus.dataset.state = 'online';
-    if (labelEl) labelEl.textContent = 'Hub 已连接';
+    if (labelEl) labelEl.textContent = '本地服务就绪';
   } catch {
     el.hubStatus.dataset.state = 'offline';
-    if (labelEl) labelEl.textContent = 'Hub 离线';
+    if (labelEl) labelEl.textContent = '本地服务未连接';
   } finally {
     window.clearTimeout(timer);
   }
@@ -293,6 +339,7 @@ async function loadImageFromDataUrl(
   state.originalImageBase64 = cleanPngDataUrl;
   state.hasImage = true;
   state.items = [];
+  state.undoStack = [];
   state.selectedId = null;
   state.popoverOpenForId = null;
   state.activeDrag = { kind: 'none' };
@@ -306,6 +353,7 @@ async function loadImageFromDataUrl(
   el.canvasViewport.hidden = false;
   el.popover.hidden = true;
 
+  syncRailForViewport('image-loaded');
   updateMetaBadge();
   requestAnimationFrame(() => {
     fitToViewport();
@@ -363,7 +411,8 @@ function updateMetaBadge(): void {
 function applyTransform(): void {
   const { panX, panY, scale } = state.transform;
   el.stageTransform.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
-  el.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+  el.zoomReset.textContent = `${Math.round(scale * 100)}%`;
+  el.zoomFit.classList.toggle('is-active', state.hasImage && state.isFitMode);
   renderOverlay();
   positionPopover();
 }
@@ -409,14 +458,52 @@ function setTool(tool: ToolMode): void {
   }
 }
 
+function applyRailDomState(): void {
+  el.sideRail.classList.toggle('is-collapsed', state.railCollapsed);
+  el.btnToggleRail.setAttribute('aria-expanded', String(!state.railCollapsed));
+}
+
+function syncRailForViewport(reason: 'boot' | 'image-loaded' | 'resize'): void {
+  const isNarrow = window.innerWidth <= NARROW_BREAKPOINT;
+
+  if (!state.hasImage) {
+    state.railCollapsed = true;
+  } else if (reason === 'image-loaded') {
+    state.railCollapsed = isNarrow ? !state.userOpenedRailInNarrow : false;
+  } else if (reason === 'resize' && isNarrow !== state.lastIsNarrow) {
+    state.railCollapsed = isNarrow;
+    if (!isNarrow) {
+      state.userOpenedRailInNarrow = false;
+    }
+  }
+
+  state.lastIsNarrow = isNarrow;
+  applyRailDomState();
+}
+
+function updateImageDependentControls(): void {
+  const disabled = !state.hasImage;
+  for (const btn of el.segBtns) {
+    btn.disabled = disabled;
+  }
+  el.zoomOut.disabled = disabled;
+  el.zoomReset.disabled = disabled;
+  el.zoomIn.disabled = disabled;
+  el.zoomFit.disabled = disabled;
+  el.zoomFit.classList.toggle('is-active', state.hasImage && state.isFitMode);
+  el.btnClearAll.disabled = disabled || state.items.length === 0;
+  el.btnClearAll.hidden = disabled || state.items.length === 0;
+}
+
 function updateSubmitState(): void {
   const readyCount = state.items.filter((it) => it.note.trim().length > 0).length;
   el.btnSubmit.disabled = !state.hasImage || state.items.length === 0 || state.isSubmitting;
+  el.btnSubmit.title = `提交批注 (${SUBMIT_SHORTCUT})`;
   el.btnSubmit.textContent = state.isSubmitting
     ? '提交中…'
     : readyCount > 0
-      ? `提交批注 (${readyCount}) ⌘↵`
-      : '提交批注 (⌘↵)';
+      ? `提交批注 (${readyCount}) ${SUBMIT_SHORTCUT}`
+      : `提交批注 (${SUBMIT_SHORTCUT})`;
 }
 
 function getItemIndex(id: string): number {
@@ -479,7 +566,11 @@ function renderOverlay(): void {
       marker.dataset.annId = item.id;
       marker.style.left = `${screenOrigin.x}px`;
       marker.style.top = `${screenOrigin.y}px`;
-      marker.textContent = String(displayIndex);
+
+      const dot = document.createElement('span');
+      dot.className = 'ann-point-dot';
+      dot.textContent = `#${displayIndex}`;
+      marker.appendChild(dot);
 
       if (isSelected) {
         const pill = document.createElement('span');
@@ -601,6 +692,7 @@ function renderSideRail(): void {
 function renderAll(): void {
   renderOverlay();
   renderSideRail();
+  updateImageDependentControls();
   updateSubmitState();
 }
 
@@ -611,7 +703,6 @@ function positionPopover(): void {
   const vp = viewportBounds();
   const popWidth = el.popover.offsetWidth || 300;
   const popHeight = el.popover.offsetHeight || 180;
-  const gap = 14;
 
   const origin = imageToScreen({ x: item.px.x, y: item.px.y }, state.transform);
   const targetLeft = item.shape === 'point' ? origin.x - 12 : origin.x;
@@ -619,24 +710,25 @@ function positionPopover(): void {
   const targetWidth = item.shape === 'point' ? 24 : item.px.w * state.transform.scale;
   const targetHeight = item.shape === 'point' ? 24 : item.px.h * state.transform.scale;
 
-  let left = targetLeft + targetWidth + gap;
-  let top = targetTop;
+  const isNarrowOverlayRailOpen =
+    window.innerWidth <= NARROW_BREAKPOINT && !state.railCollapsed;
 
-  if (left + popWidth > vp.width - 12) {
-    const leftCandidate = targetLeft - popWidth - gap;
-    if (leftCandidate >= 12) {
-      left = leftCandidate;
-    } else {
-      left = targetLeft;
-      top =
-        targetTop + targetHeight + gap + popHeight <= vp.height - 12
-          ? targetTop + targetHeight + gap
-          : targetTop - popHeight - gap;
-    }
-  }
+  const pos = computePopoverPosition({
+    anchorRect: {
+      left: targetLeft,
+      top: targetTop,
+      width: targetWidth,
+      height: targetHeight,
+    },
+    popoverSize: { width: popWidth, height: popHeight },
+    viewportSize: vp,
+    margin: 12,
+    gap: 14,
+    rightObstruction: isNarrowOverlayRailOpen ? SIDE_RAIL_WIDTH : 0,
+  });
 
-  el.popover.style.left = `${clamp(left, 12, Math.max(12, vp.width - popWidth - 12))}px`;
-  el.popover.style.top = `${clamp(top, 12, Math.max(12, vp.height - popHeight - 12))}px`;
+  el.popover.style.left = `${pos.x}px`;
+  el.popover.style.top = `${pos.y}px`;
 }
 
 function syncPopoverHeader(item: DraftAnnotation): void {
@@ -645,9 +737,31 @@ function syncPopoverHeader(item: DraftAnnotation): void {
   el.popoverCoords.textContent = formatCoordsLabel(item.shape, item.px);
 }
 
+function focusPopoverInput(moveCursorToEnd = true): void {
+  requestAnimationFrame(() => {
+    el.popoverNote.focus();
+    if (moveCursorToEnd) {
+      const len = el.popoverNote.value.length;
+      el.popoverNote.setSelectionRange(len, len);
+    }
+  });
+}
+
 function openPopover(id: string, shouldFocus = true): void {
   const item = getItemById(id);
   if (!item) return;
+
+  // Clicking the same annotation while already editing preserves the uncommitted draft & original note
+  if (state.popoverOpenForId === id && !el.popover.hidden) {
+    state.selectedId = id;
+    syncPopoverHeader(item);
+    renderAll();
+    positionPopover();
+    if (shouldFocus) {
+      focusPopoverInput(false);
+    }
+    return;
+  }
 
   state.selectedId = id;
   state.popoverOpenForId = id;
@@ -661,20 +775,22 @@ function openPopover(id: string, shouldFocus = true): void {
   positionPopover();
 
   if (shouldFocus) {
-    requestAnimationFrame(() => {
-      el.popoverNote.focus();
-      const len = el.popoverNote.value.length;
-      el.popoverNote.setSelectionRange(len, len);
-    });
+    focusPopoverInput(true);
   }
 }
 
-function closePopover(discardIfEmptyDraft = true): void {
+function closePopover(commitIfNonEmpty = true): void {
   const openItem = getItemById(state.popoverOpenForId);
-  if (openItem && discardIfEmptyDraft && openItem.isNewDraft && openItem.note.trim() === '') {
-    state.items = state.items.filter((it) => it.id !== openItem.id);
-    if (state.selectedId === openItem.id) {
-      state.selectedId = null;
+  if (openItem) {
+    const draft = el.popoverNote.value.trim();
+    if (commitIfNonEmpty && draft.length > 0) {
+      openItem.note = draft;
+      openItem.isNewDraft = false;
+    } else if (openItem.isNewDraft) {
+      state.items = state.items.filter((it) => it.id !== openItem.id);
+      if (state.selectedId === openItem.id) {
+        state.selectedId = null;
+      }
     }
   }
   state.popoverOpenForId = null;
@@ -704,24 +820,58 @@ function cancelPopoverWithEscape(): void {
   const item = getItemById(state.popoverOpenForId);
   if (!item) return;
 
-  if (item.isNewDraft && el.popoverNote.value.trim() === '') {
-    deleteAnnotation(item.id);
+  if (item.isNewDraft) {
+    deleteAnnotation(item.id, false);
     return;
   }
 
-  if (item.isNewDraft) {
-    item.note = el.popoverNote.value.trim();
-    item.isNewDraft = false;
-  } else {
-    item.note = state.editingOriginalNote;
-  }
-
+  item.note = state.editingOriginalNote;
   state.popoverOpenForId = null;
   el.popover.hidden = true;
   renderAll();
 }
 
-function deleteAnnotation(id: string): void {
+function cloneItems(items: DraftAnnotation[]): DraftAnnotation[] {
+  return items.map((it) => ({ ...it, px: { ...it.px } }));
+}
+
+function pushUndoSnapshot(label: string): void {
+  state.undoStack.push({
+    items: cloneItems(state.items),
+    selectedId: state.selectedId,
+    label,
+  });
+  if (state.undoStack.length > MAX_UNDO_STACK) {
+    state.undoStack.shift();
+  }
+}
+
+function undoLastAction(): void {
+  const entry = state.undoStack.pop();
+  if (!entry) {
+    showSnackbar('没有可撤销的操作');
+    return;
+  }
+
+  state.items = cloneItems(entry.items);
+  state.selectedId = entry.selectedId;
+  state.popoverOpenForId = null;
+  el.popover.hidden = true;
+  renderAll();
+  showSnackbar(`已撤销（恢复至 ${state.items.length} 条批注）`);
+}
+
+function deleteAnnotation(id: string, recordUndo = true): void {
+  const idx = state.items.findIndex((it) => it.id === id);
+  const item = idx >= 0 ? state.items[idx] : undefined;
+  const shouldUndo = Boolean(
+    recordUndo && item && !(item.isNewDraft && item.note.trim() === ''),
+  );
+
+  if (shouldUndo) {
+    pushUndoSnapshot(`已删除 #${idx + 1}`);
+  }
+
   state.items = state.items.filter((it) => it.id !== id);
   if (state.selectedId === id) {
     state.selectedId = null;
@@ -731,11 +881,31 @@ function deleteAnnotation(id: string): void {
     el.popover.hidden = true;
   }
   renderAll();
+
+  if (shouldUndo) {
+    showSnackbar(`已删除 #${idx + 1}`, { label: '撤销', onClick: undoLastAction });
+  }
+}
+
+function clearAllAnnotations(): void {
+  if (state.items.length === 0) return;
+  const count = state.items.length;
+  pushUndoSnapshot(`已清空 ${count} 条批注`);
+  state.items = [];
+  state.selectedId = null;
+  state.popoverOpenForId = null;
+  el.popover.hidden = true;
+  renderAll();
+  showSnackbar(`已清空 ${count} 条批注`, { label: '撤销', onClick: undoLastAction });
 }
 
 function focusAnnotation(id: string, openEditor = true): void {
   const item = getItemById(id);
   if (!item) return;
+
+  if (state.popoverOpenForId && state.popoverOpenForId !== id) {
+    closePopover(true);
+  }
 
   const vp = viewportBounds();
   const centerImg = {
@@ -1032,10 +1202,118 @@ function handleCanvasPointerUp(e: PointerEvent): void {
   }
 }
 
+function setPreviewTab(tab: PreviewTab): void {
+  state.previewTab = tab;
+  const isSummary = tab === 'summary';
+  el.tabSummary.classList.toggle('is-active', isSummary);
+  el.tabSummary.setAttribute('aria-selected', String(isSummary));
+  el.tabMarkdown.classList.toggle('is-active', !isSummary);
+  el.tabMarkdown.setAttribute('aria-selected', String(!isSummary));
+  el.mdSummaryPanel.hidden = !isSummary;
+  el.mdPreviewContent.hidden = isSummary;
+}
+
+function renderPreviewSummary(batch: AnnotationBatch | null): void {
+  if (!batch) {
+    el.mdSummaryPanel.replaceChildren();
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  const encodedBatchId = encodeURIComponent(batch.id);
+
+  // Zero-burn original image verification card
+  const origCard = document.createElement('div');
+  origCard.className = 'summary-original-card';
+
+  const origHead = document.createElement('div');
+  origHead.className = 'summary-original-head';
+
+  const zeroBurnTag = document.createElement('span');
+  zeroBurnTag.className = 'summary-zero-burn-tag';
+  zeroBurnTag.textContent = '原图对照 · 100% 干净无涂鸦';
+
+  const imgCtx = batch.context as ImageContext;
+  const dimsLabel = document.createElement('span');
+  dimsLabel.className = 'summary-item-coords';
+  dimsLabel.textContent = `${imgCtx.width}×${imgCtx.height}`;
+
+  origHead.append(zeroBurnTag, dimsLabel);
+
+  const origImg = document.createElement('img');
+  origImg.className = 'summary-original-thumb';
+  origImg.src = `/api/batches/${encodedBatchId}/assets/original.png`;
+  origImg.alt = '无标注原图预览';
+  origImg.loading = 'lazy';
+  origImg.addEventListener('error', () => {
+    origImg.hidden = true;
+  });
+
+  origCard.append(origHead, origImg);
+  fragment.appendChild(origCard);
+
+  const list = document.createElement('div');
+  list.className = 'summary-item-list';
+
+  batch.items.forEach((item, idx) => {
+    const itemIndex = item.index || idx + 1;
+    const card = document.createElement('div');
+    card.className = 'summary-item-card';
+
+    const main = document.createElement('div');
+    main.className = 'summary-item-main';
+
+    const head = document.createElement('div');
+    head.className = 'summary-item-head';
+
+    const indexBadge = document.createElement('span');
+    indexBadge.className = 'rail-item-index';
+    indexBadge.textContent = `#${itemIndex}`;
+
+    const target = item.target as ImageTarget;
+    const kindBadge = document.createElement('span');
+    kindBadge.className = 'summary-item-kind';
+    kindBadge.textContent = target.shape === 'box' ? '框选区域' : '精准坐标点';
+
+    const coords = document.createElement('span');
+    coords.className = 'summary-item-coords';
+    coords.textContent = formatCoordsLabel(target.shape, target.px);
+
+    head.append(indexBadge, kindBadge, coords);
+
+    const noteEl = document.createElement('p');
+    noteEl.className = 'summary-item-note';
+    noteEl.textContent = item.note;
+
+    main.append(head, noteEl);
+    card.appendChild(main);
+
+    if (target.shape === 'box') {
+      const cropImg = document.createElement('img');
+      cropImg.className = 'summary-crop-thumb';
+      cropImg.src = `/api/batches/${encodedBatchId}/assets/crops/item-${itemIndex}.png`;
+      cropImg.alt = `批注 #${itemIndex} 局部裁图`;
+      cropImg.loading = 'lazy';
+      cropImg.addEventListener('error', () => {
+        cropImg.hidden = true;
+      });
+      card.appendChild(cropImg);
+    }
+
+    list.appendChild(card);
+  });
+
+  fragment.appendChild(list);
+  el.mdSummaryPanel.replaceChildren(fragment);
+}
+
 function openMarkdownDialog(): void {
   if (!state.lastMarkdown) return;
-  el.mdDialogMeta.textContent = state.lastBatchId ? `Batch ID: ${state.lastBatchId}` : '';
+  const count = state.lastBatch?.items.length ?? state.items.length;
+  el.mdDialogMeta.textContent = `共 ${count} 条批注 · 仅保存坐标与文字，原图未做任何涂鸦`;
   el.mdPreviewContent.textContent = state.lastMarkdown;
+  renderPreviewSummary(state.lastBatch);
+  setPreviewTab('summary');
   el.mdDialogBackdrop.hidden = false;
 }
 
@@ -1109,6 +1387,7 @@ async function submitBatch(): Promise<void> {
 
     state.lastMarkdown = data.markdown;
     state.lastBatchId = data.batch.id;
+    state.lastBatch = data.batch;
     el.btnToggleMd.hidden = false;
 
     const browserCopied = await copyTextSafe(data.markdown);
@@ -1118,12 +1397,12 @@ async function submitBatch(): Promise<void> {
     showSnackbar(
       copied
         ? `已提交 ${count} 条批注并写入剪贴板`
-        : `已提交 ${count} 条批注（可点击右侧查看 Markdown）`,
-      true,
+        : `已提交 ${count} 条批注（可点击核对或复制）`,
+      { label: '核对批注', onClick: openMarkdownDialog },
     );
     await checkHubHealth();
   } catch (err) {
-    showSnackbar(err instanceof Error ? err.message : '提交批注失败，请检查 Hub 是否运行');
+    showSnackbar(err instanceof Error ? err.message : '提交批注失败，请检查本地服务是否运行');
   } finally {
     state.isSubmitting = false;
     renderAll();
@@ -1132,7 +1411,7 @@ async function submitBatch(): Promise<void> {
 
 async function readClipboardImageManually(): Promise<void> {
   if (!navigator.clipboard?.read) {
-    showSnackbar('当前浏览器不支持按钮读取剪贴板，请直接按 ⌘V / Ctrl+V 粘贴');
+    showSnackbar(`当前浏览器不支持按钮读取剪贴板，请直接按 ${PASTE_SHORTCUT} 粘贴`);
     return;
   }
   try {
@@ -1147,7 +1426,7 @@ async function readClipboardImageManually(): Promise<void> {
     }
     showSnackbar('剪贴板中未检测到图片');
   } catch {
-    showSnackbar('请直接按 ⌘V / Ctrl+V 粘贴剪贴板截图');
+    showSnackbar(`请直接按 ${PASTE_SHORTCUT} 粘贴剪贴板截图`);
   }
 }
 
@@ -1155,6 +1434,7 @@ function wireEvents(): void {
   // Tool segmented buttons
   for (const btn of el.segBtns) {
     btn.addEventListener('click', () => {
+      if (!state.hasImage) return;
       const tool = btn.dataset.tool as ToolMode | undefined;
       if (tool === 'box' || tool === 'point') setTool(tool);
     });
@@ -1164,15 +1444,19 @@ function wireEvents(): void {
   el.zoomOut.addEventListener('click', () => zoomByStep(1 / 1.25));
   el.zoomIn.addEventListener('click', () => zoomByStep(1.25));
   el.zoomFit.addEventListener('click', () => fitToViewport());
-  el.zoom100.addEventListener('click', () => zoomToActualSize());
+  el.zoomReset.addEventListener('click', () => zoomToActualSize());
 
   // Top bar right actions
   el.btnToggleRail.addEventListener('click', () => {
     state.railCollapsed = !state.railCollapsed;
-    el.sideRail.classList.toggle('is-collapsed', state.railCollapsed);
-    el.btnToggleRail.setAttribute('aria-expanded', String(!state.railCollapsed));
+    if (window.innerWidth <= NARROW_BREAKPOINT) {
+      state.userOpenedRailInNarrow = !state.railCollapsed;
+    }
+    applyRailDomState();
     if (state.isFitMode && state.hasImage) {
       window.setTimeout(() => fitToViewport(), 190);
+    } else if (state.hasImage) {
+      positionPopover();
     }
   });
 
@@ -1181,14 +1465,12 @@ function wireEvents(): void {
   el.btnPasteEmpty.addEventListener('click', () => void readClipboardImageManually());
   el.btnSubmit.addEventListener('click', () => void submitBatch());
   el.btnToggleMd.addEventListener('click', () => openMarkdownDialog());
-  el.snackbarAction.addEventListener('click', () => openMarkdownDialog());
+  el.snackbarAction.addEventListener('click', () => {
+    snackbarActionHandler?.();
+  });
 
   el.btnClearAll.addEventListener('click', () => {
-    state.items = [];
-    state.selectedId = null;
-    state.popoverOpenForId = null;
-    el.popover.hidden = true;
-    renderAll();
+    clearAllAnnotations();
   });
 
   // File input
@@ -1274,17 +1556,14 @@ function wireEvents(): void {
     { passive: false },
   );
 
-  // Popover events
-  el.popoverNote.addEventListener('input', () => {
-    const item = getItemById(state.popoverOpenForId);
-    if (!item) return;
-    item.note = el.popoverNote.value;
-    renderSideRail();
-    updateSubmitState();
-  });
-
+  // Popover events (draft stays isolated in #popover-note until confirm or click-away)
   el.popoverNote.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void submitBatch();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       confirmPopover();
       return;
@@ -1302,7 +1581,9 @@ function wireEvents(): void {
     }
   });
 
-  // Markdown preview dialog
+  // Markdown preview dialog & tabs
+  el.tabSummary.addEventListener('click', () => setPreviewTab('summary'));
+  el.tabMarkdown.addEventListener('click', () => setPreviewTab('markdown'));
   el.mdDialogClose.addEventListener('click', () => closeMarkdownDialog());
   el.mdDialogCloseBtn.addEventListener('click', () => closeMarkdownDialog());
   el.mdDialogBackdrop.addEventListener('click', (e) => {
@@ -1337,15 +1618,19 @@ function wireEvents(): void {
       return;
     }
 
-    if (isTyping) return;
+    if (isTyping || !state.hasImage) return;
+
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      undoLastAction();
+      return;
+    }
 
     if (e.code === 'Space') {
-      if (state.hasImage) {
-        e.preventDefault();
-        if (!state.isSpaceDown) {
-          state.isSpaceDown = true;
-          el.canvasViewport.classList.add('is-panning');
-        }
+      e.preventDefault();
+      if (!state.isSpaceDown) {
+        state.isSpaceDown = true;
+        el.canvasViewport.classList.add('is-panning');
       }
       return;
     }
@@ -1394,6 +1679,17 @@ function wireEvents(): void {
     }
   });
 
+  window.addEventListener('resize', () => {
+    syncRailForViewport('resize');
+    if (state.hasImage) {
+      if (state.isFitMode) {
+        fitToViewport();
+      } else {
+        positionPopover();
+      }
+    }
+  });
+
   const resizeObserver = new ResizeObserver(() => {
     if (state.hasImage && state.isFitMode) {
       fitToViewport();
@@ -1404,7 +1700,14 @@ function wireEvents(): void {
   resizeObserver.observe(el.canvasViewport);
 }
 
+function applyShortcutLabels(): void {
+  el.emptyPasteKbd.textContent = PASTE_SHORTCUT;
+  el.canvasHints.textContent = `Space+拖拽 平移 · 滚轮缩放 · B 框选 · P 点选 · ${SUBMIT_SHORTCUT} 提交 · ${UNDO_SHORTCUT} 撤销`;
+}
+
 function boot(): void {
+  applyShortcutLabels();
+  syncRailForViewport('boot');
   wireEvents();
   renderAll();
   void checkHubHealth();

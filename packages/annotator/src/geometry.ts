@@ -159,6 +159,53 @@ export function fitImageToViewport(
   return { panX, panY, scale };
 }
 
+export interface PopoverLayoutInput {
+  anchorRect: { left: number; top: number; width: number; height: number };
+  popoverSize: Size2D;
+  viewportSize: Size2D;
+  margin?: number;
+  gap?: number;
+  rightObstruction?: number;
+}
+
+export function computePopoverPosition(input: PopoverLayoutInput): Point2D {
+  const margin = input.margin ?? 12;
+  const gap = input.gap ?? 14;
+  const rightObstruction = Math.max(0, input.rightObstruction ?? 0);
+  const { anchorRect, popoverSize, viewportSize } = input;
+
+  const rightLimit = viewportSize.width - margin - rightObstruction;
+  const maxLeft = Math.max(margin, rightLimit - popoverSize.width);
+  const maxTop = Math.max(margin, viewportSize.height - margin - popoverSize.height);
+
+  let left = anchorRect.left + anchorRect.width + gap;
+  let top = anchorRect.top;
+
+  if (left + popoverSize.width > rightLimit) {
+    const leftCandidate = anchorRect.left - popoverSize.width - gap;
+    if (leftCandidate >= margin) {
+      left = leftCandidate;
+    } else {
+      left = anchorRect.left;
+      const belowTop = anchorRect.top + anchorRect.height + gap;
+      top =
+        belowTop + popoverSize.height <= viewportSize.height - margin
+          ? belowTop
+          : anchorRect.top - popoverSize.height - gap;
+    }
+  }
+
+  return {
+    x: clamp(left, margin, maxLeft),
+    y: clamp(top, margin, maxTop),
+  };
+}
+
+export function isMacPlatform(platform = '', userAgent = ''): boolean {
+  const combined = `${platform} ${userAgent}`;
+  return /mac|iphone|ipad|ipod/i.test(combined);
+}
+
 export function zoomAroundPoint(
   transform: ViewportTransform,
   nextScale: number,

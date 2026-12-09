@@ -75,6 +75,14 @@ declare namespace chrome {
   }
 
   namespace commands {
+    interface Command {
+      name?: string;
+      description?: string;
+      shortcut?: string;
+    }
+
+    function getAll(): Promise<Command[]>;
+
     const onCommand: {
       addListener(callback: (command: string, tab?: tabs.Tab) => void): void;
     };

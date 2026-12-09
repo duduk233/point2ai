@@ -4,12 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>point2ai · 图像批注画布</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3.5' y='3.5' width='17' height='17' rx='4.5' fill='none' stroke='%230b57d0' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='2.75' fill='%230b57d0'/%3E%3Cpath d='M12 6.5v2M12 15.5v2M6.5 12h2M15.5 12h2' stroke='%230b57d0' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="top-bar">
         <div class="top-bar-left">
+          <a class="back-hub-link" href="/" title="返回 point2ai 工作台">← 工作台</a>
           <div class="brand" title="point2ai 图像批注">
             <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
               <rect
@@ -33,9 +39,9 @@
             <span class="brand-name">point2ai</span>
           </div>
           <span class="meta-pill" id="image-meta">未载入图像</span>
-          <span class="hub-pill" id="hub-status" data-state="checking" title="point2ai Hub 本地服务状态">
+          <span class="hub-pill" id="hub-status" data-state="checking" title="本地服务连接状态">
             <span class="hub-dot" aria-hidden="true"></span>
-            <span class="hub-label">检测 Hub…</span>
+            <span class="hub-label">检测服务…</span>
           </span>
         </div>
 
@@ -45,7 +51,8 @@
               type="button"
               class="seg-btn is-active"
               data-tool="box"
-              title="框选矩形区域 (B)"
+              title="框选矩形区域：生成局部裁图与坐标 (B)"
+              disabled
             >
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <rect
@@ -65,7 +72,8 @@
               type="button"
               class="seg-btn"
               data-tool="point"
-              title="点选精确坐标 (P)"
+              title="点选精准坐标：仅记录像素坐标点 (P)"
+              disabled
             >
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <circle cx="10" cy="10" r="3.2" fill="currentColor" />
@@ -83,15 +91,26 @@
           </div>
 
           <div class="zoom-group" role="group" aria-label="画布缩放">
-            <button type="button" class="zoom-btn" id="zoom-out" title="缩小 (-)">−</button>
-            <button type="button" class="zoom-btn zoom-text" id="zoom-fit" title="适应画布 (0)">
-              Fit
-            </button>
-            <button type="button" class="zoom-btn zoom-text" id="zoom-100" title="原始像素 100% (1)">
+            <button type="button" class="zoom-btn" id="zoom-out" title="缩小 (-)" disabled>−</button>
+            <button
+              type="button"
+              class="zoom-btn zoom-reset"
+              id="zoom-reset"
+              title="点击重置为 100%"
+              disabled
+            >
               100%
             </button>
-            <button type="button" class="zoom-btn" id="zoom-in" title="放大 (+)">+</button>
-            <span class="zoom-readout" id="zoom-label">100%</span>
+            <button type="button" class="zoom-btn" id="zoom-in" title="放大 (+)" disabled>+</button>
+            <button
+              type="button"
+              class="zoom-btn zoom-text"
+              id="zoom-fit"
+              title="适应窗口 (0)"
+              disabled
+            >
+              适应窗口
+            </button>
           </div>
         </div>
 
@@ -100,7 +119,7 @@
             type="button"
             class="icon-pill-btn"
             id="btn-toggle-md"
-            title="预览最近提交的 Markdown"
+            title="核对最近提交的批注与 Markdown"
             hidden
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -119,7 +138,7 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span>Markdown</span>
+            <span>核对导出</span>
           </button>
 
           <button
@@ -127,7 +146,7 @@
             class="icon-pill-btn"
             id="btn-toggle-rail"
             title="展开/收起批注列表"
-            aria-expanded="true"
+            aria-expanded="false"
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path
@@ -140,8 +159,8 @@
             <span class="rail-count-badge" id="rail-count">0</span>
           </button>
 
-          <button type="button" class="tonal-pill-btn" id="btn-replace-image" title="选择或粘贴新截图">
-            粘贴 / 换图
+          <button type="button" class="tonal-pill-btn" id="btn-replace-image" title="选择本地新图片">
+            换图
           </button>
 
           <button type="button" class="primary-pill-btn" id="btn-submit" disabled>
@@ -181,12 +200,12 @@
               </div>
               <h1 class="empty-title">粘贴、拖入截图，或从终端截屏唤起</h1>
               <p class="empty-desc">
-                支持零烧录无损原图批注：框选与坐标仅保存在结构化上下文中，绝不污染原始像素。
+                批注仅记录坐标与文字，原图保持 100% 干净。
               </p>
 
               <div class="empty-tips">
                 <div class="tip-row">
-                  <kbd>⌘V</kbd>
+                  <kbd id="empty-paste-kbd">⌘V</kbd>
                   <span>直接粘贴剪贴板截图（支持 macOS / Windows 截图）</span>
                 </div>
                 <div class="tip-row">
@@ -196,6 +215,10 @@
                 <div class="tip-row">
                   <code>point2ai capture</code>
                   <span>终端一键框选截屏并自动载入到本页面</span>
+                </div>
+                <div class="tip-row">
+                  <kbd>Box / Point</kbd>
+                  <span>Box（区域裁图+坐标）适合标注模块范围 · Point（精准坐标点）适合单点微调</span>
                 </div>
               </div>
 
@@ -244,23 +267,35 @@
                 placeholder="描述需要修改的问题或期望效果…"
               ></textarea>
               <div class="popover-footer">
-                <span class="popover-hint">Esc 取消</span>
+                <span class="popover-hint">Esc 取消 · Shift+Enter 换行</span>
                 <div class="popover-actions">
                   <button type="button" class="danger-text-btn" id="popover-delete">删除</button>
-                  <button type="button" class="primary-pill-btn compact" id="popover-confirm">
-                    确认 ⌘↵
+                  <button
+                    type="button"
+                    class="primary-pill-btn compact"
+                    id="popover-confirm"
+                    title="确认批注 (Enter)"
+                  >
+                    确认 Enter
                   </button>
                 </div>
               </div>
             </div>
 
-            <div class="canvas-hints" aria-hidden="true">
+            <div class="canvas-hints" id="canvas-hints" aria-hidden="true">
               Space+拖拽 平移 · 滚轮缩放 · B 框选 · P 点选 · ⌘↵ 提交
             </div>
           </div>
+
+          <div class="snackbar" id="snackbar" role="status" aria-live="polite" hidden>
+            <span class="snackbar-text" id="snackbar-text"></span>
+            <button type="button" class="snackbar-action" id="snackbar-action" hidden>
+              查看
+            </button>
+          </div>
         </section>
 
-        <aside class="side-rail" id="side-rail" aria-label="批注列表">
+        <aside class="side-rail is-collapsed" id="side-rail" aria-label="批注列表">
           <div class="rail-header">
             <div class="rail-title-wrap">
               <h2 class="rail-title">批注列表</h2>
@@ -276,6 +311,7 @@
               清空
             </button>
           </div>
+          <div class="rail-mode-hint">Box 区域裁图+坐标 · Point 精准坐标点</div>
           <div class="rail-body" id="annotation-list">
             <div class="rail-empty">在图像上拖拽框选或点击坐标点添加批注</div>
           </div>
@@ -283,25 +319,44 @@
       </main>
     </div>
 
-    <div class="snackbar" id="snackbar" role="status" aria-live="polite" hidden>
-      <span class="snackbar-text" id="snackbar-text"></span>
-      <button type="button" class="snackbar-action" id="snackbar-action" hidden>
-        查看 Markdown
-      </button>
-    </div>
-
     <div class="dialog-backdrop" id="md-dialog-backdrop" hidden>
       <div class="m3-dialog" role="dialog" aria-modal="true" aria-labelledby="md-dialog-title">
         <div class="dialog-header">
           <div>
-            <h2 class="dialog-title" id="md-dialog-title">已生成批注 Markdown</h2>
+            <h2 class="dialog-title" id="md-dialog-title">批注核对与导出</h2>
             <p class="dialog-subtitle" id="md-dialog-meta"></p>
           </div>
           <button type="button" class="icon-close-btn" id="md-dialog-close" aria-label="关闭">
             ✕
           </button>
         </div>
-        <pre class="dialog-code" id="md-preview-content"></pre>
+
+        <div class="segmented-group dialog-tabs" role="tablist" aria-label="批注预览模式">
+          <button
+            type="button"
+            class="seg-btn is-active"
+            id="tab-summary"
+            role="tab"
+            aria-selected="true"
+            data-preview-tab="summary"
+          >
+            简洁核对
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            id="tab-markdown"
+            role="tab"
+            aria-selected="false"
+            data-preview-tab="markdown"
+          >
+            AI 完整 Markdown
+          </button>
+        </div>
+
+        <div class="dialog-summary-panel" id="md-summary-panel"></div>
+        <pre class="dialog-code" id="md-preview-content" hidden></pre>
+
         <div class="dialog-actions">
           <button type="button" class="tonal-pill-btn" id="md-dialog-close-btn">关闭</button>
           <button type="button" class="primary-pill-btn" id="md-dialog-copy">复制 Markdown</button>

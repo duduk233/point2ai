@@ -49,7 +49,7 @@
 
       body {
         margin: 0;
-        width: 320px;
+        width: 344px;
         padding: 16px;
         background: var(--md-sys-color-surface);
         color: var(--md-sys-color-on-surface);
@@ -63,7 +63,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
 
       .brand {
@@ -73,6 +73,7 @@
         font-size: 15px;
         font-weight: 700;
         letter-spacing: -0.01em;
+        flex-shrink: 0;
       }
 
       .brand-dot {
@@ -82,14 +83,24 @@
         background: var(--md-sys-color-primary);
       }
 
-      .status-pill {
+      .status-group {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .status-pill,
+      .count-pill {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 10px;
+        gap: 5px;
+        padding: 3px 10px;
         border-radius: 9999px;
         font-size: 11px;
         font-weight: 600;
+        white-space: nowrap;
         background: var(--md-sys-color-surface-container-high);
         color: var(--md-sys-color-on-surface-variant);
       }
@@ -102,6 +113,19 @@
       .status-pill.offline {
         background: var(--md-sys-color-error-container);
         color: var(--md-sys-color-error);
+      }
+
+      .count-pill {
+        display: none;
+      }
+
+      .count-pill.show {
+        display: inline-flex;
+      }
+
+      .count-pill.has-pending {
+        background: var(--md-sys-color-primary-container);
+        color: var(--md-sys-color-on-primary-container);
       }
 
       .card {
@@ -130,13 +154,18 @@
         transition: filter 120ms ease, background-color 120ms ease;
       }
 
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+
       .btn-primary {
         width: 100%;
         background: var(--md-sys-color-primary);
         color: var(--md-sys-color-on-primary);
       }
 
-      .btn-primary:hover {
+      .btn-primary:hover:not(:disabled) {
         filter: brightness(1.06);
       }
 
@@ -146,7 +175,7 @@
         color: var(--md-sys-color-on-primary-container);
       }
 
-      .btn-tonal:hover {
+      .btn-tonal:hover:not(:disabled) {
         filter: brightness(0.97);
       }
 
@@ -158,12 +187,92 @@
         color: var(--md-sys-color-on-surface);
       }
 
+      .btn-sm:hover:not(:disabled) {
+        background: var(--md-sys-color-outline-variant);
+      }
+
+      .offline-box {
+        display: none;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: var(--md-sys-color-surface-container);
+        border: 1px solid var(--md-sys-color-outline-variant);
+      }
+
+      .offline-box.show {
+        display: flex;
+      }
+
+      .offline-hint {
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface-variant);
+      }
+
+      .offline-cmd {
+        display: block;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: var(--md-sys-color-surface);
+        border: 1px solid var(--md-sys-color-outline-variant);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11px;
+        color: var(--md-sys-color-on-surface);
+        user-select: all;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      .offline-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .offline-actions .btn-sm {
+        flex: 1;
+      }
+
+      .advanced {
+        border-top: 1px solid var(--md-sys-color-outline-variant);
+        padding-top: 8px;
+        margin-top: 2px;
+      }
+
+      .advanced-summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--md-sys-color-on-surface-variant);
+        cursor: pointer;
+        user-select: none;
+        padding: 2px 0;
+      }
+
+      .advanced-summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .advanced-summary::after {
+        content: '▾';
+        font-size: 11px;
+        transition: transform 150ms ease;
+      }
+
+      .advanced[open] .advanced-summary::after {
+        transform: rotate(180deg);
+      }
+
       .port-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding-top: 4px;
+        padding-top: 10px;
       }
 
       .port-label {
@@ -200,6 +309,11 @@
         font-size: 12px;
         color: var(--md-sys-color-error);
         min-height: 16px;
+        line-height: 1.4;
+      }
+
+      .notice.info {
+        color: var(--md-sys-color-on-surface-variant);
       }
     </style>
   </head>
@@ -209,32 +323,47 @@
         <span class="brand-dot"></span>
         <span>point2ai</span>
       </div>
-      <span id="hub-status" class="status-pill">检测中…</span>
+      <div class="status-group">
+        <span id="hub-status" class="status-pill">检测中…</span>
+        <span id="open-count-pill" class="count-pill">待处理 0 批</span>
+      </div>
     </div>
 
     <div class="card">
       <button id="toggle-picker-btn" type="button" class="btn btn-primary">
-        开启页面拾取 (Alt+Shift+P)
+        开启页面拾取
       </button>
 
       <button id="open-annotator-btn" type="button" class="btn btn-tonal">
-        打开非网页截图画板 (/annotate)
+        打开工作台 / 图像批注
       </button>
 
-      <div class="port-row">
-        <label for="port-input" class="port-label">Hub 端口</label>
-        <div class="port-controls">
-          <input
-            id="port-input"
-            class="port-input"
-            type="number"
-            min="1"
-            max="65535"
-            value="4242"
-          />
-          <button id="save-port-btn" type="button" class="btn btn-sm">保存</button>
+      <div id="offline-box" class="offline-box">
+        <div class="offline-hint">本地服务未启动，可在终端运行：</div>
+        <code id="start-cmd-text" class="offline-cmd">point2ai start --daemon</code>
+        <div class="offline-actions">
+          <button id="copy-cmd-btn" type="button" class="btn btn-sm">复制启动命令</button>
+          <button id="retry-health-btn" type="button" class="btn btn-sm">重试</button>
         </div>
       </div>
+
+      <details id="advanced-settings" class="advanced">
+        <summary class="advanced-summary">高级设置</summary>
+        <div class="port-row">
+          <label for="port-input" class="port-label">本地服务端口</label>
+          <div class="port-controls">
+            <input
+              id="port-input"
+              class="port-input"
+              type="number"
+              min="1"
+              max="65535"
+              value="4242"
+            />
+            <button id="save-port-btn" type="button" class="btn btn-sm">保存</button>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div id="notice" class="notice" role="status"></div>

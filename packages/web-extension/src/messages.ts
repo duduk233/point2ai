@@ -25,21 +25,27 @@ export type CaptureScreenshotResponse =
 
 export type SubmitBatchMessageResponse =
   | { ok: true; data: SubmitBatchResponse }
-  | { ok: false; error: string };
+  | { ok: false; offline: boolean; status?: number; error: string };
 
 export type HubHealthResponse =
   | { ok: true; port: number; openCount: number }
-  | { ok: false; port: number; error: string };
+  | { ok: false; port: number; offline: boolean; status?: number; error: string };
 
-export function normalizeHubPort(raw: unknown): number {
+export function parseValidHubPort(raw: unknown): number | null {
   if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 65535) {
     return raw;
   }
   if (typeof raw === 'string') {
-    const parsed = Number.parseInt(raw.trim(), 10);
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
     if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
       return parsed;
     }
   }
-  return DEFAULT_HUB_PORT;
+  return null;
+}
+
+export function normalizeHubPort(raw: unknown): number {
+  return parseValidHubPort(raw) ?? DEFAULT_HUB_PORT;
 }
