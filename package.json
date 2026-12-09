@@ -1,0 +1,21 @@
+{
+  "name": "point2ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-stack in-place UI annotation tool for AI coding assistants",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
