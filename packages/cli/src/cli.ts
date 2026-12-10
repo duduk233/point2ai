@@ -35,7 +35,7 @@ export interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
-const VALUE_FLAGS = new Set(['port', 'limit', 'mode']);
+const VALUE_FLAGS = new Set(['port', 'limit', 'mode', 'hotkey']);
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -84,7 +84,8 @@ function getHelpText(): string {
   start [--port 4242] [--daemon]           启动本地 Hub（工作台 / 与图像画布 /annotate）
   stop [--port 4242]                       停止后台运行的 Hub 服务
   status [--port 4242]                     查看 Hub 健康状态与本地待处理批注数
-  capture [--interactive|--window|--full]  macOS 截图并自动打开图像批注画布
+  capture [--interactive|--window|--full] [--tab]  macOS 截图并打开独立批注窗口
+  hotkey <start|stop|status> [--hotkey option+shift+a]  管理 macOS 全局截屏热键与菜单栏图标
   annotate [imagePath]                     打开图像批注画布（可选直接载入本地图片）
   latest [--json] [--only-open] [--copy]   输出最新批注批次
   list [--limit 10] [--open] [--mode web|image] [--json]  列出批注批次
@@ -149,6 +150,70 @@ function getWebShortcutForPlatform(platform: NodeJS.Platform = process.platform)
 
 function getPidFilePath(homeDir: string): string {
   return path.join(homeDir, 'hub.pid');
+}
+
+function getHotkeyPidFilePath(homeDir: string): string {
+  return path.join(homeDir, 'hotkey.pid');
+}
+
+function resolveHotkeyBinaryPath(): string {
+  const repoRoot = resolveRepoRoot();
+  return safeRealpath(path.join(repoRoot, 'packages', 'macos-hotkey', 'dist', 'point2ai-hotkey'));
+}
+
+export function buildAnnotatorUrl(port: number, pathOrQuery: string, appMode: boolean): string {
+  const normalized = pathOrQuery.startsWith('/') ? pathOrQuery : `/${pathOrQuery}`;
+  const base = `http://127.0.0.1:${port}${normalized}`;
+  if (!appMode) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}app=1`;
+}
+
+export function findAppBrowserPath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'darwin') return null;
+  const candidates = [
+    process.env.POINT2AI_APP_BROWSER,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ];
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+interface HotkeyMeta {
+  pid: number;
+  hotkey?: string;
+  symbol?: string;
+  port?: number;
+}
+
+async function readHotkeyMeta(pidFile: string): Promise<HotkeyMeta | null> {
+  try {
+    const raw = (await fs.readFile(pidFile, 'utf8')).trim();
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as Partial<HotkeyMeta>;
+      if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        return {
+          pid: parsed.pid,
+          hotkey: typeof parsed.hotkey === 'string' ? parsed.hotkey : undefined,
+          symbol: typeof parsed.symbol === 'string' ? parsed.symbol : undefined,
+          port: typeof parsed.port === 'number' ? parsed.port : undefined,
+        };
+      }
+      return null;
+    }
+    const pid = Number.parseInt(raw, 10);
+    return Number.isInteger(pid) && pid > 0 ? { pid } : null;
+  } catch {
+    return null;
+  }
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -234,9 +299,24 @@ async function ensureHubRunning(port: number, homeDir: string): Promise<void> {
   await spawnBackgroundHub(port, homeDir);
 }
 
-async function openUrlInBrowser(url: string, io: CliIo): Promise<void> {
+async function openUrlInBrowser(
+  url: string,
+  io: CliIo,
+  opts?: { appMode?: boolean },
+): Promise<void> {
   try {
     if (process.platform === 'darwin') {
+      if (opts?.appMode) {
+        const browserBin = findAppBrowserPath('darwin');
+        if (browserBin) {
+          const child = spawn(browserBin, [`--app=${url}`, '--window-size=1200,800'], {
+            detached: true,
+            stdio: 'ignore',
+          });
+          child.unref();
+          return;
+        }
+      }
       await execFileAsync('open', [url]);
       return;
     }
@@ -381,6 +461,14 @@ async function runSetupCommand(port: number, homeDir: string, io: CliIo): Promis
       name: 'web-extension',
       path: path.join(repoRoot, 'packages', 'web-extension', 'dist', 'manifest.json'),
     },
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            name: 'macos-hotkey',
+            path: path.join(repoRoot, 'packages', 'macos-hotkey', 'dist', 'point2ai-hotkey'),
+          },
+        ]
+      : []),
   ];
 
   const homeExists = existsSync(homeDir);
@@ -435,8 +523,138 @@ async function runSetupCommand(port: number, homeDir: string, io: CliIo): Promis
   io.stdout('');
   io.stdout('[3. 常用启动命令]');
   io.stdout(`  node ${cliDistEntry} start --daemon`);
+  if (process.platform === 'darwin') {
+    io.stdout(`  node ${cliDistEntry} hotkey start   # 全局截屏热键 (Option+Shift+A)`);
+  }
   io.stdout(`  node ${cliDistEntry} stop`);
   return 0;
+}
+
+async function runHotkeyCommand(
+  subcommand: string | undefined,
+  flags: Record<string, string | boolean>,
+  port: number,
+  homeDir: string,
+  io: CliIo,
+): Promise<number> {
+  if (process.platform !== 'darwin') {
+    io.stderr('全局截屏热键目前仅支持 macOS；其他平台可通过系统快捷键绑定 `point2ai capture`。');
+    return 1;
+  }
+
+  const action = subcommand ?? 'status';
+  const pidFile = getHotkeyPidFilePath(homeDir);
+  const hotkeyBin = resolveHotkeyBinaryPath();
+
+  if (action === 'status') {
+    const meta = await readHotkeyMeta(pidFile);
+    if (meta && isProcessAlive(meta.pid)) {
+      const label = meta.hotkey ? `${meta.hotkey}${meta.symbol ? ` (${meta.symbol})` : ''}` : '未知热键';
+      io.stdout(`全局截屏热键运行中: ${label} (PID ${meta.pid}, 端口 ${meta.port ?? port})`);
+      return 0;
+    }
+    io.stdout('全局截屏热键未运行（可执行 `point2ai hotkey start` 启动）。');
+    return 0;
+  }
+
+  if (action === 'stop') {
+    const meta = await readHotkeyMeta(pidFile);
+    if (!meta || !isProcessAlive(meta.pid)) {
+      await fs.rm(pidFile, { force: true }).catch(() => undefined);
+      io.stdout('全局截屏热键未在运行。');
+      return 0;
+    }
+    try {
+      process.kill(meta.pid, 'SIGTERM');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
+    }
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && isProcessAlive(meta.pid)) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    await fs.rm(pidFile, { force: true }).catch(() => undefined);
+    io.stdout(`已停止全局截屏热键 (PID ${meta.pid})`);
+    return 0;
+  }
+
+  if (action !== 'start') {
+    io.stderr(`未知 hotkey 子命令: ${action}，可用: start | stop | status`);
+    return 1;
+  }
+
+  if (!existsSync(hotkeyBin)) {
+    io.stderr(`未找到 macOS 热键程序 (${hotkeyBin})，请先在仓库根目录运行 \`npm run build\`。`);
+    return 1;
+  }
+
+  const existing = await readHotkeyMeta(pidFile);
+  if (existing && isProcessAlive(existing.pid)) {
+    const label = existing.hotkey
+      ? `${existing.hotkey}${existing.symbol ? ` (${existing.symbol})` : ''}`
+      : 'Option+Shift+A';
+    io.stdout(`全局截屏热键已在运行: ${label} (PID ${existing.pid})`);
+    return 0;
+  }
+
+  const hotkeyCombo =
+    typeof flags.hotkey === 'string' && flags.hotkey.trim()
+      ? flags.hotkey.trim()
+      : process.env.POINT2AI_HOTKEY || 'option+shift+a';
+
+  let formattedHotkey = hotkeyCombo;
+  try {
+    const check = await execFileAsync(hotkeyBin, ['--check-hotkey', '--hotkey', hotkeyCombo]);
+    formattedHotkey = check.stdout.trim() || hotkeyCombo;
+  } catch {
+    io.stderr(`无效热键组合: ${hotkeyCombo}（示例: option+shift+a 或 cmd+shift+s）`);
+    return 1;
+  }
+
+  await fs.mkdir(homeDir, { recursive: true });
+  const cliEntry = resolveCliEntryPath();
+  const launchArgs = [
+    '--hotkey',
+    hotkeyCombo,
+    '--node',
+    process.execPath,
+    '--cli',
+    cliEntry,
+    '--port',
+    String(port),
+    '--pid-file',
+    pidFile,
+  ];
+  if (flags['no-menubar']) {
+    launchArgs.push('--no-menubar');
+  }
+
+  if (flags.foreground) {
+    io.stdout(`全局截屏热键运行中（前台模式）: ${formattedHotkey}`);
+    await execFileAsync(hotkeyBin, launchArgs);
+    return 0;
+  }
+
+  const child = spawn(hotkeyBin, launchArgs, {
+    detached: true,
+    stdio: 'ignore',
+    env: process.env,
+  });
+  child.unref();
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    const meta = await readHotkeyMeta(pidFile);
+    if (meta && isProcessAlive(meta.pid)) {
+      io.stdout(`✅ 全局截屏热键已启动: ${formattedHotkey} (PID ${meta.pid})`);
+      io.stdout('提示: 在任意应用或游戏前台按下热键即可直接框选截屏并弹出独立批注窗口。');
+      return 0;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  io.stderr('启动全局截屏热键超时或失败（可能热键组合已被其他应用占用）。');
+  return 1;
 }
 
 async function runCaptureCommand(
@@ -480,10 +698,11 @@ async function runCaptureCommand(
 
     await ensureHubRunning(port, homeDir);
     const staged = await stageImageFileToHub(port, tmpPng, 'screencapture.png');
-    const targetUrl = `http://127.0.0.1:${port}${staged.url}`;
-    io.stdout(`截图已就绪，正在打开批注画布: ${targetUrl}`);
+    const appMode = !flags.tab;
+    const targetUrl = buildAnnotatorUrl(port, staged.url, appMode);
+    io.stdout(`截图已就绪，正在打开批注窗口: ${targetUrl}`);
     io.stdout('提示: 在画布中框选或点选目标并写好批注，点击「提交」即可同步给 AI 工具。');
-    await openUrlInBrowser(targetUrl, io);
+    await openUrlInBrowser(targetUrl, io, { appMode });
     return 0;
   } finally {
     await fs.rm(tmpPng, { force: true }).catch(() => undefined);
@@ -609,6 +828,9 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
 
     case 'capture':
       return runCaptureCommand(flags, port, cfg.homeDir, io);
+
+    case 'hotkey':
+      return runHotkeyCommand(positionals[1], flags, port, cfg.homeDir, io);
 
     case 'annotate': {
       const imagePath = positionals[1];

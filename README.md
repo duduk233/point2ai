@@ -21,6 +21,7 @@ packages/
 ├── cli/            # point2ai CLI (setup / start / stop / status / capture / annotate / latest / list / resolve / mcp)
 ├── web-extension/  # Chrome / Edge MV3 Shadow DOM 拾取扩展
 ├── annotator/      # 非 Web 干净多框批注画布（Google Material 3）
+├── macos-hotkey/   # macOS 原生 Swift 全局热键与状态栏小助手
 └── dsh/            # DeepSeek Harness 原生插件（内置工具 + 运行时 Skill + 输入框快捷入口）
 integrations/
 ├── mcp-config.example.json
@@ -79,7 +80,15 @@ point2ai start --daemon
 
 ### B. 非 Web 采集端（桌面应用 / 游戏画面 / 静态图片）
 
-- **macOS 系统区域截图并自动打开画布**：
+- **macOS 全局快捷键随时触发（推荐，任意前台应用/游戏无需切窗口）**：
+  ```bash
+  point2ai hotkey start           # 默认热键 Option+Shift+A (⌥⇧A)，带顶部状态栏图标
+  # 自定义热键示例：point2ai hotkey start --hotkey cmd+shift+s
+  point2ai hotkey status          # 查看运行状态
+  point2ai hotkey stop            # 停止全局热键
+  ```
+  在任意桌面应用或游戏画面直接按 **`Option+Shift+A`（`⌥⇧A`）** → 框选截屏后自动弹出独立精简批注窗口 → 写完 `⌘↵` 提交后自动写入 `~/.point2ai/` 与剪贴板并自动收起窗口回到原应用。
+- **macOS 终端手动截屏并打开独立批注窗口**：
   ```bash
   point2ai capture
   ```
@@ -134,7 +143,8 @@ dsh --profile web
 
 安装后提供：
 - **输入栏快捷入口「UI 批注」**：查看待处理批注与无字原图/切片缩略图，支持一键**截屏并批注**、**填入输入框**、**填入并发送**及**标记已完成**。
-- **原生 Agent 工具与运行时 Skill**：自动向 Agent 注册 `point2ai_get_latest`、`point2ai_list_batches`、`point2ai_get_batch`、`point2ai_resolve_batch` 与 `point2ai` Skill，并在后台自动确保本地 Hub (`127.0.0.1:4242`) 就绪。
+- **自动启用全局热键与本地服务**：在 macOS 上打开 DeepSeek Harness 时自动在后台拉起本地 Hub (`127.0.0.1:4242`) 与全局截屏热键 (`⌥⇧A`)，可在「UI 批注」弹窗顶部随时切换启停。
+- **原生 Agent 工具与运行时 Skill**：自动向 Agent 注册 `point2ai_get_latest`、`point2ai_list_batches`、`point2ai_get_batch`、`point2ai_resolve_batch` 与 `point2ai` Skill。
 
 ### 4. Agent Skill 与剪贴板兜底
 

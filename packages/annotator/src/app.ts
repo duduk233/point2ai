@@ -96,6 +96,8 @@ const IS_MAC = isMacPlatform(
 const SUBMIT_SHORTCUT = IS_MAC ? '⌘↵' : 'Ctrl+Enter';
 const PASTE_SHORTCUT = IS_MAC ? '⌘V' : 'Ctrl+V';
 const UNDO_SHORTCUT = IS_MAC ? '⌘Z' : 'Ctrl+Z';
+const IS_QUICK_APP_WINDOW = new URLSearchParams(window.location.search).get('app') === '1';
+let quickCloseTimer: number | undefined;
 
 function mustEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -1307,8 +1309,16 @@ function renderPreviewSummary(batch: AnnotationBatch | null): void {
   el.mdSummaryPanel.replaceChildren(fragment);
 }
 
+function cancelQuickClose(): void {
+  if (quickCloseTimer !== undefined) {
+    window.clearTimeout(quickCloseTimer);
+    quickCloseTimer = undefined;
+  }
+}
+
 function openMarkdownDialog(): void {
   if (!state.lastMarkdown) return;
+  cancelQuickClose();
   const count = state.lastBatch?.items.length ?? state.items.length;
   el.mdDialogMeta.textContent = `共 ${count} 条批注 · 仅保存坐标与文字，原图未做任何涂鸦`;
   el.mdPreviewContent.textContent = state.lastMarkdown;
@@ -1394,12 +1404,35 @@ async function submitBatch(): Promise<void> {
     const copied = browserCopied || Boolean(data.clipboardCopied);
     const count = data.batch.items.length;
 
-    showSnackbar(
-      copied
-        ? `已提交 ${count} 条批注并写入剪贴板`
-        : `已提交 ${count} 条批注（可点击核对或复制）`,
-      { label: '核对批注', onClick: openMarkdownDialog },
-    );
+    if (IS_QUICK_APP_WINDOW) {
+      cancelQuickClose();
+      quickCloseTimer = window.setTimeout(() => {
+        quickCloseTimer = undefined;
+        window.close();
+      }, 1600);
+      showSnackbar(
+        copied
+          ? `已提交 ${count} 条批注并写入剪贴板，即将自动关闭`
+          : `已提交 ${count} 条批注，即将自动关闭`,
+        {
+          label: '留在此页',
+          onClick: () => {
+            cancelQuickClose();
+            showSnackbar('已保留窗口，可点击右上角「核对」查看原图与切片', {
+              label: '核对批注',
+              onClick: openMarkdownDialog,
+            });
+          },
+        },
+      );
+    } else {
+      showSnackbar(
+        copied
+          ? `已提交 ${count} 条批注并写入剪贴板`
+          : `已提交 ${count} 条批注（可点击核对或复制）`,
+        { label: '核对批注', onClick: openMarkdownDialog },
+      );
+    }
     await checkHubHealth();
   } catch (err) {
     showSnackbar(err instanceof Error ? err.message : '提交批注失败，请检查本地服务是否运行');

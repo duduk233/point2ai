@@ -110,7 +110,29 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     assert.equal(latestRes.found, true);
     assert.match(latestRes.markdown, /按钮边距太窄/);
 
-    const handler = createDshHandler({ store, hubPort: 14299 });
+    const handler = createDshHandler({
+      store,
+      hubPort: 14299,
+      getHotkeyStatus: async () => ({
+        supported: true,
+        available: true,
+        running: true,
+        hotkey: 'Option+Shift+A',
+        symbol: '⌥⇧A',
+        pid: 12345,
+      }),
+    });
+
+    // GET /point2ai/api/status
+    const statusReq = Readable.from([]);
+    statusReq.method = 'GET';
+    statusReq.url = '/point2ai/api/status';
+    const statusMock = makeMockRes();
+    await handler(statusReq, statusMock.res);
+    assert.equal(statusMock.status, 200);
+    const statusJson = JSON.parse(statusMock.body.toString('utf8'));
+    assert.equal(statusJson.hotkey.running, true);
+    assert.equal(statusJson.hotkey.symbol, '⌥⇧A');
 
     // GET /point2ai/api/batches
     const listReq = Readable.from([]);

@@ -4,6 +4,14 @@ const PLUGIN_ID = 'dsh-plugin-point2ai';
 const STYLE_ID = 'p2a-dsh-style';
 const API_BASE = '/point2ai/api';
 
+interface HotkeyStatusInfo {
+  supported: boolean;
+  available: boolean;
+  running: boolean;
+  hotkey: string;
+  symbol: string;
+}
+
 interface BatchSummaryCard {
   id: string;
   mode: 'web' | 'image';
@@ -104,6 +112,8 @@ function ComposerLauncher(props: ComposerProps) {
   const [open, setOpen] = useState(false);
   const [batches, setBatches] = useState<BatchSummaryCard[]>([]);
   const [openCount, setOpenCount] = useState(0);
+  const [hotkey, setHotkey] = useState<HotkeyStatusInfo | null>(null);
+  const [togglingHotkey, setTogglingHotkey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -112,11 +122,16 @@ function ComposerLauncher(props: ComposerProps) {
   const loadBatches = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await apiJson<{ ok: boolean; batches: BatchSummaryCard[]; openCount: number }>(
-        '/batches?limit=20',
-      );
-      setBatches(data.batches ?? []);
-      setOpenCount(data.openCount ?? 0);
+      const [batchesRes, statusRes] = await Promise.all([
+        apiJson<{ ok: boolean; batches: BatchSummaryCard[]; openCount: number }>('/batches?limit=20'),
+        apiJson<{ ok: boolean; hotkey?: HotkeyStatusInfo }>('/status').catch(() => ({
+          ok: true,
+          hotkey: undefined,
+        })),
+      ]);
+      setBatches(batchesRes.batches ?? []);
+      setOpenCount(batchesRes.openCount ?? 0);
+      if (statusRes.hotkey) setHotkey(statusRes.hotkey);
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -171,6 +186,32 @@ function ComposerLauncher(props: ComposerProps) {
       });
     } finally {
       setCapturing(false);
+    }
+  };
+
+  const handleToggleHotkey = async () => {
+    setTogglingHotkey(true);
+    setNotice(null);
+    try {
+      const action = hotkey?.running ? 'stop' : 'start';
+      const res = await apiJson<{ ok: boolean; hotkey: HotkeyStatusInfo }>('/hotkey', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      setHotkey(res.hotkey);
+      setNotice({
+        kind: 'info',
+        text: res.hotkey.running
+          ? `全局截屏热键已开启（${res.hotkey.symbol}），在任意应用前台按下即可截屏批注。`
+          : '已暂停全局截屏热键。',
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '热键操作失败',
+      });
+    } finally {
+      setTogglingHotkey(false);
     }
   };
 
@@ -266,7 +307,9 @@ function ComposerLauncher(props: ComposerProps) {
                   h(
                     'div',
                     { className: 'p2a-dsh-subtitle' },
-                    `待处理 ${openCount} 批 · 与浏览器扩展 / 图像画布实时共享`,
+                    hotkey?.running
+                      ? `全局截屏热键 ${hotkey.symbol} 已就绪 · 待处理 ${openCount} 批`
+                      : `待处理 ${openCount} 批 · 与浏览器扩展 / 图像画布实时共享`,
                   ),
                 ),
               ),
@@ -283,6 +326,18 @@ function ComposerLauncher(props: ComposerProps) {
                   },
                   capturing ? '截屏中…' : '截屏并批注',
                 ),
+                hotkey?.supported && hotkey.available
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'p2a-dsh-btn',
+                        disabled: togglingHotkey,
+                        onClick: handleToggleHotkey,
+                      },
+                      hotkey.running ? `热键 ${hotkey.symbol} ✓` : `开启热键 (${hotkey.symbol})`,
+                    )
+                  : null,
                 h(
                   'button',
                   {

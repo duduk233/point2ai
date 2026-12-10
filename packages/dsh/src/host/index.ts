@@ -1,8 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
@@ -133,8 +135,134 @@ async function isHubHealthy(port: number): Promise<boolean> {
   }
 }
 
-async function openUrlInBrowser(url: string): Promise<void> {
+export interface HotkeyStatusInfo {
+  supported: boolean;
+  available: boolean;
+  running: boolean;
+  hotkey: string;
+  symbol: string;
+  pid?: number;
+}
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+function resolvePackagesRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '../..'), // packages/dsh/dist -> packages/
+    path.resolve(here, '..'),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(path.join(dir, 'cli', 'dist', 'index.js'))) {
+      return safeRealpath(dir);
+    }
+  }
+  return safeRealpath(candidates[0]!);
+}
+
+function resolveNodeBinaryPath(): string {
+  const candidates = [
+    process.env.POINT2AI_NODE_BIN,
+    path.basename(process.execPath).startsWith('node') ? process.execPath : undefined,
+    '/opt/homebrew/bin/node',
+    '/usr/local/bin/node',
+    '/usr/bin/node',
+  ];
+  for (const c of candidates) {
+    if (c && existsSync(c)) return c;
+  }
+  return 'node';
+}
+
+function findAppBrowserPath(): string | null {
+  if (process.platform !== 'darwin') return null;
+  const candidates = [
+    process.env.POINT2AI_APP_BROWSER,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ];
+  for (const c of candidates) {
+    if (c && existsSync(c)) return c;
+  }
+  return null;
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readHotkeyStatus(homeDir: string): Promise<HotkeyStatusInfo> {
+  const supported = process.platform === 'darwin';
+  const pkgsRoot = resolvePackagesRoot();
+  const binPath = path.join(pkgsRoot, 'macos-hotkey', 'dist', 'point2ai-hotkey');
+  const available = supported && existsSync(binPath);
+  const defaultHotkey = process.env.POINT2AI_HOTKEY || 'option+shift+a';
+  const defaultSymbol = defaultHotkey.toLowerCase() === 'option+shift+a' ? '⌥⇧A' : defaultHotkey;
+
+  if (!supported) {
+    return {
+      supported: false,
+      available: false,
+      running: false,
+      hotkey: defaultHotkey,
+      symbol: defaultSymbol,
+    };
+  }
+
+  const pidFile = path.join(homeDir, 'hotkey.pid');
+  try {
+    const raw = (await fs.readFile(pidFile, 'utf8')).trim();
+    const parsed = JSON.parse(raw) as { pid?: number; hotkey?: string; symbol?: string };
+    if (typeof parsed.pid === 'number' && isProcessAlive(parsed.pid)) {
+      return {
+        supported: true,
+        available,
+        running: true,
+        hotkey: parsed.hotkey || defaultHotkey,
+        symbol: parsed.symbol || defaultSymbol,
+        pid: parsed.pid,
+      };
+    }
+  } catch {
+    // not running
+  }
+
+  return {
+    supported: true,
+    available,
+    running: false,
+    hotkey: defaultHotkey,
+    symbol: defaultSymbol,
+  };
+}
+
+async function openUrlInBrowser(url: string, opts?: { appMode?: boolean }): Promise<void> {
   if (process.platform === 'darwin') {
+    if (opts?.appMode) {
+      const browserBin = findAppBrowserPath();
+      if (browserBin) {
+        const child = spawn(browserBin, [`--app=${url}`, '--window-size=1200,800'], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+        return;
+      }
+    }
     await execFileAsync('open', [url]);
   } else if (process.platform === 'win32') {
     await execFileAsync('cmd', ['/c', 'start', '', url]);
@@ -340,8 +468,10 @@ export interface CreateDshHandlerOptions {
   store: BatchStore;
   hubPort: number;
   ensureHub?: () => Promise<string>;
-  openUrl?: (url: string) => Promise<void>;
+  openUrl?: (url: string, opts?: { appMode?: boolean }) => Promise<void>;
   captureScreenPng?: () => Promise<Buffer | null>;
+  getHotkeyStatus?: () => Promise<HotkeyStatusInfo>;
+  controlHotkey?: (action: 'start' | 'stop') => Promise<HotkeyStatusInfo>;
 }
 
 async function defaultCaptureScreenPng(): Promise<Buffer | null> {
@@ -377,6 +507,8 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
     ensureHub = async () => `http://127.0.0.1:${hubPort}`,
     openUrl = openUrlInBrowser,
     captureScreenPng = defaultCaptureScreenPng,
+    getHotkeyStatus = () => readHotkeyStatus(store.homeDir),
+    controlHotkey,
   } = options;
 
   return async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -397,7 +529,7 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
       if (method === 'GET' && relPath === '/status') {
         const all = await store.listBatches({ limit: 50 });
         const openCount = all.filter((b) => b.status === 'open').length;
-        const hubOnline = await isHubHealthy(hubPort);
+        const [hubOnline, hotkey] = await Promise.all([isHubHealthy(hubPort), getHotkeyStatus()]);
         sendJson(res, 200, {
           ok: true,
           hubPort,
@@ -405,7 +537,21 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
           hubUrl: `http://127.0.0.1:${hubPort}`,
           openCount,
           totalCount: all.length,
+          hotkey,
         });
+        return;
+      }
+
+      // POST /point2ai/api/hotkey
+      if (method === 'POST' && relPath === '/hotkey') {
+        const body = await readJsonBody(req);
+        const action = body.action === 'stop' ? 'stop' : 'start';
+        if (!controlHotkey) {
+          sendJson(res, 200, { ok: true, hotkey: await getHotkeyStatus() });
+          return;
+        }
+        const hotkey = await controlHotkey(action);
+        sendJson(res, 200, { ok: true, hotkey });
         return;
       }
 
@@ -512,8 +658,8 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
           return;
         }
         const staged = await store.stageImage(png, `capture-${Date.now()}.png`);
-        const url = `${baseUrl}/annotate?stage=${encodeURIComponent(staged.stageId)}`;
-        await openUrl(url);
+        const url = `${baseUrl}/annotate?stage=${encodeURIComponent(staged.stageId)}&app=1`;
+        await openUrl(url, { appMode: true });
         sendJson(res, 200, { ok: true, url, stageId: staged.stageId });
         return;
       }
@@ -546,6 +692,71 @@ export function apply(ctx: Context): void {
 
   let embeddedHub: HubServerInstance | null = null;
   let startingHub: Promise<string> | null = null;
+  let startedHotkeyPid: number | null = null;
+
+  const ensureHotkeyRunning = async (): Promise<HotkeyStatusInfo> => {
+    const current = await readHotkeyStatus(config.homeDir);
+    if (!current.supported || !current.available || current.running) {
+      return current;
+    }
+    const pkgsRoot = resolvePackagesRoot();
+    const binPath = path.join(pkgsRoot, 'macos-hotkey', 'dist', 'point2ai-hotkey');
+    const cliPath = path.join(pkgsRoot, 'cli', 'dist', 'index.js');
+    const pidFile = path.join(config.homeDir, 'hotkey.pid');
+    await fs.mkdir(config.homeDir, { recursive: true });
+
+    const child = spawn(
+      binPath,
+      [
+        '--hotkey',
+        current.hotkey,
+        '--node',
+        resolveNodeBinaryPath(),
+        '--cli',
+        cliPath,
+        '--port',
+        String(config.port),
+        '--pid-file',
+        pidFile,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+      },
+    );
+    child.unref();
+
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      const next = await readHotkeyStatus(config.homeDir);
+      if (next.running && next.pid) {
+        startedHotkeyPid = next.pid;
+        return next;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return readHotkeyStatus(config.homeDir);
+  };
+
+  const stopHotkey = async (): Promise<HotkeyStatusInfo> => {
+    const current = await readHotkeyStatus(config.homeDir);
+    if (current.running && current.pid) {
+      try {
+        process.kill(current.pid, 'SIGTERM');
+      } catch {
+        // ignore
+      }
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && isProcessAlive(current.pid)) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+    if (startedHotkeyPid === current.pid) {
+      startedHotkeyPid = null;
+    }
+    return readHotkeyStatus(config.homeDir);
+  };
 
   const ensureHub = async (): Promise<string> => {
     const targetUrl = `http://127.0.0.1:${config.port}`;
@@ -582,10 +793,15 @@ export function apply(ctx: Context): void {
     return startingHub;
   };
 
-  // Start local Hub in background so Chrome extension & /annotate work seamlessly when DSH runs
+  // Start local Hub & macOS global hotkey helper in background when DSH loads
   void ensureHub().catch((err) => {
     console.warn('[point2ai] failed to auto-start embedded hub:', err);
   });
+  if (process.platform === 'darwin' && process.env.POINT2AI_NO_HOTKEY !== '1') {
+    void ensureHotkeyRunning().catch((err) => {
+      console.warn('[point2ai] failed to auto-start global hotkey:', err);
+    });
+  }
 
   ctx.effect(() => {
     return () => {
@@ -593,8 +809,16 @@ export function apply(ctx: Context): void {
         void embeddedHub.close();
         embeddedHub = null;
       }
+      if (startedHotkeyPid && isProcessAlive(startedHotkeyPid)) {
+        try {
+          process.kill(startedHotkeyPid, 'SIGTERM');
+        } catch {
+          // ignore
+        }
+        startedHotkeyPid = null;
+      }
     };
-  }, 'point2ai: embedded hub cleanup');
+  }, 'point2ai: embedded hub and hotkey cleanup');
 
   registerPoint2aiTools(ctx, store);
 
@@ -602,6 +826,7 @@ export function apply(ctx: Context): void {
     store,
     hubPort: config.port,
     ensureHub,
+    controlHotkey: async (action) => (action === 'stop' ? stopHotkey() : ensureHotkeyRunning()),
   });
 
   ctx.effect(

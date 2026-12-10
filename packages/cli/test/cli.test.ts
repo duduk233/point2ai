@@ -4,14 +4,30 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { BatchStore } from '@point2ai/hub';
-import { formatBatchListTable, parseArgs, runCli } from '../src/cli.js';
+import { buildAnnotatorUrl, formatBatchListTable, parseArgs, runCli } from '../src/cli.js';
 
 test('parseArgs handles flags, values, and positionals', () => {
-  const parsed = parseArgs(['list', '--limit', '5', '--open', '--mode=web']);
+  const parsed = parseArgs(['list', '--limit', '5', '--open', '--mode=web', '--hotkey', 'cmd+shift+s']);
   assert.deepEqual(parsed.positionals, ['list']);
   assert.equal(parsed.flags.limit, '5');
   assert.equal(parsed.flags.open, true);
   assert.equal(parsed.flags.mode, 'web');
+  assert.equal(parsed.flags.hotkey, 'cmd+shift+s');
+});
+
+test('buildAnnotatorUrl appends app=1 only in standalone app mode', () => {
+  assert.equal(
+    buildAnnotatorUrl(4242, '/annotate?stage=stg_123', true),
+    'http://127.0.0.1:4242/annotate?stage=stg_123&app=1',
+  );
+  assert.equal(
+    buildAnnotatorUrl(4242, '/annotate?stage=stg_123', false),
+    'http://127.0.0.1:4242/annotate?stage=stg_123',
+  );
+  assert.equal(
+    buildAnnotatorUrl(4242, '/annotate', true),
+    'http://127.0.0.1:4242/annotate?app=1',
+  );
 });
 
 test('CLI list, latest, show, resolve, and status work against isolated POINT2AI_HOME', async () => {
@@ -87,6 +103,12 @@ test('CLI list, latest, show, resolve, and status work against isolated POINT2AI
     const stopMissingCap = captureIo();
     assert.equal(await runCli(['stop'], stopMissingCap.io), 0);
     assert.match(stopMissingCap.out.join('\n'), /未在运行/);
+
+    if (process.platform === 'darwin') {
+      const hotkeyStatusCap = captureIo();
+      assert.equal(await runCli(['hotkey', 'status'], hotkeyStatusCap.io), 0);
+      assert.match(hotkeyStatusCap.out.join('\n'), /全局截屏热键未运行/);
+    }
   } finally {
     if (prevHome === undefined) delete process.env.POINT2AI_HOME;
     else process.env.POINT2AI_HOME = prevHome;
