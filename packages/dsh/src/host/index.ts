@@ -10,6 +10,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import {
   BatchStore,
+  BatchValidationError,
+  copyToClipboard,
   createHubServer,
   resolveHubConfig,
   type HubServerInstance,
@@ -22,6 +24,7 @@ import {
   type BatchStatus,
   type ImageContext,
   type ImageTarget,
+  type SubmitBatchRequest,
   type WebContext,
 } from '@point2ai/protocol';
 
@@ -68,14 +71,26 @@ function sendPng(res: ServerResponse, buf: Buffer): void {
   res.end(buf);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+const MAX_DEFAULT_JSON_BYTES = 1024 * 1024;
+const MAX_BATCH_JSON_BYTES = 30 * 1024 * 1024;
+
+class BodyLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = MAX_DEFAULT_JSON_BYTES,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
     total += buf.length;
-    if (total > 1024 * 1024) {
-      throw new Error('Request body exceeds 1 MiB');
+    if (total > maxBytes) {
+      throw new BodyLimitError(`Request body exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB`);
     }
     chunks.push(buf);
   }
@@ -467,6 +482,7 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
 export interface CreateDshHandlerOptions {
   store: BatchStore;
   hubPort: number;
+  noClipboard?: boolean;
   ensureHub?: () => Promise<string>;
   openUrl?: (url: string, opts?: { appMode?: boolean }) => Promise<void>;
   captureScreenPng?: () => Promise<Buffer | null>;
@@ -504,6 +520,7 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
   const {
     store,
     hubPort,
+    noClipboard = false,
     ensureHub = async () => `http://127.0.0.1:${hubPort}`,
     openUrl = openUrlInBrowser,
     captureScreenPng = defaultCaptureScreenPng,
@@ -555,6 +572,15 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
         return;
       }
 
+      // POST /point2ai/api/batches
+      if (method === 'POST' && relPath === '/batches') {
+        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
+        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
+        const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
+        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
+        return;
+      }
+
       // GET /point2ai/api/batches
       if (method === 'GET' && relPath === '/batches') {
         const limitRaw = Number.parseInt(parsedUrl.searchParams.get('limit') ?? '20', 10);
@@ -575,6 +601,15 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
         }
         const openCount = (await store.listBatches({ limit: 50, status: 'open' })).length;
         sendJson(res, 200, { ok: true, batches: cards, openCount });
+        return;
+      }
+
+      // POST /point2ai/api/batches
+      if (method === 'POST' && relPath === '/batches') {
+        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
+        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
+        const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
+        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
         return;
       }
 
@@ -602,6 +637,15 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
         } catch {
           sendJson(res, 404, { ok: false, error: 'Asset not found' });
         }
+        return;
+      }
+
+      // POST /point2ai/api/batches
+      if (method === 'POST' && relPath === '/batches') {
+        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
+        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
+        const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
+        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
         return;
       }
 
@@ -677,6 +721,14 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
 
       sendJson(res, 404, { ok: false, error: `Not found: ${method} ${relPath}` });
     } catch (err) {
+      if (err instanceof BatchValidationError) {
+        sendJson(res, 400, { ok: false, error: err.message });
+        return;
+      }
+      if (err instanceof BodyLimitError) {
+        sendJson(res, 413, { ok: false, error: err.message });
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { ok: false, error: message });
     }
@@ -825,6 +877,7 @@ export function apply(ctx: Context): void {
   const handler = createDshHandler({
     store,
     hubPort: config.port,
+    noClipboard: config.noClipboard,
     ensureHub,
     controlHotkey: async (action) => (action === 'stop' ? stopHotkey() : ensureHotkeyRunning()),
   });

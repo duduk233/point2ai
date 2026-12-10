@@ -29,6 +29,7 @@ registerHooks({
 
 const { createDshHandler, registerPoint2aiTools } = await import('../dist/index.js');
 const { apply: applySkill, SKILL_NAME } = await import('../dist/skill.js');
+const { appendBatchToDraft } = await import('../src/client/lightbox-utils.ts');
 
 function makeMockRes() {
   let statusCode = 200;
@@ -165,6 +166,33 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     await handler(evilReq, evilMock.res);
     assert.equal(evilMock.status, 400);
 
+    // POST /point2ai/api/batches (from in-lightbox annotator)
+    const postPayload = JSON.stringify({
+      mode: 'image',
+      context: { source: 'file', sourceLabel: 'lightbox.png', width: 12, height: 12 },
+      items: [
+        {
+          note: '弹窗标题居中对齐',
+          target: {
+            kind: 'image',
+            shape: 'box',
+            px: { x: 1, y: 1, w: 6, h: 4 },
+            norm: { x: 0.08, y: 0.08, w: 0.5, h: 0.33 },
+          },
+        },
+      ],
+      originalImageBase64: png.toString('base64'),
+    });
+    const postReq = Readable.from([postPayload]);
+    postReq.method = 'POST';
+    postReq.url = '/point2ai/api/batches';
+    const postMock = makeMockRes();
+    await handler(postReq, postMock.res);
+    assert.equal(postMock.status, 201);
+    const postJson = JSON.parse(postMock.body.toString('utf8'));
+    assert.equal(postJson.ok, true);
+    assert.match(postJson.markdown, /弹窗标题居中对齐/);
+
     // Resolve via tool
     const resolved = await tools[3].execute({ id: saved.batch.id }, {});
     assert.equal(resolved.resolved, true);
@@ -172,4 +200,12 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
   } finally {
     await fs.rm(homeDir, { recursive: true, force: true });
   }
+});
+
+test('appendBatchToDraft appends cleanly to non-empty composer drafts', () => {
+  assert.equal(appendBatchToDraft('', '## [point2ai]'), '## [point2ai]');
+  assert.equal(
+    appendBatchToDraft('请帮我修改这个弹窗：  ', '## [point2ai]'),
+    '请帮我修改这个弹窗：\n\n## [point2ai]',
+  );
 });

@@ -1,3 +1,5 @@
+import { installLightboxEnhancer } from './lightbox-annotator';
+import { appendBatchToDraft } from './lightbox-utils';
 import stylesCss from './styles.css';
 
 const PLUGIN_ID = 'dsh-plugin-point2ai';
@@ -39,6 +41,7 @@ interface ReactDomLike {
 }
 
 interface ComposerProps {
+  useInput?: <T>(selector: (state: { draft?: string } | undefined) => T) => T;
   inputActions?: {
     setDraft?: (text: string) => void;
     submit?: () => void;
@@ -47,6 +50,8 @@ interface ComposerProps {
 
 let ReactRef: ReactLike;
 let ReactDomRef: ReactDomLike;
+let activeDeliverFn: ((markdown: string, sendNow: boolean) => boolean) | null = null;
+let activeRefreshFn: (() => void) | null = null;
 
 function ensureStyle(): void {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
@@ -163,6 +168,32 @@ function ComposerLauncher(props: ComposerProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, loadBatches]);
 
+  const currentDraft =
+    typeof props.useInput === 'function' ? props.useInput((s) => s?.draft ?? '') : '';
+
+  const deliverToComposer = useCallback(
+    (markdown: string, sendNow: boolean): boolean => {
+      if (!props.inputActions?.setDraft) return false;
+      props.inputActions.setDraft(appendBatchToDraft(currentDraft, markdown));
+      if (sendNow && props.inputActions.submit) {
+        window.setTimeout(() => props.inputActions?.submit?.(), 0);
+      }
+      return true;
+    },
+    [currentDraft, props.inputActions],
+  );
+
+  useEffect(() => {
+    activeDeliverFn = deliverToComposer;
+    activeRefreshFn = () => {
+      void loadBatches();
+    };
+    return () => {
+      if (activeDeliverFn === deliverToComposer) activeDeliverFn = null;
+      activeRefreshFn = null;
+    };
+  }, [deliverToComposer, loadBatches]);
+
   const handleCapture = async () => {
     setCapturing(true);
     setNotice(null);
@@ -242,10 +273,7 @@ function ComposerLauncher(props: ComposerProps) {
       if (!props.inputActions?.setDraft) {
         throw new Error('当前会话输入框不支持自动填充，请直接使用工具 point2ai_get_latest 读取。');
       }
-      props.inputActions.setDraft(data.markdown);
-      if (sendNow && props.inputActions.submit) {
-        window.setTimeout(() => props.inputActions?.submit?.(), 0);
-      }
+      deliverToComposer(data.markdown, sendNow);
       setOpen(false);
     } catch (err) {
       setNotice({
@@ -534,6 +562,11 @@ export function factory(requireFn: (id: string) => unknown) {
     }) {
       ensureStyle();
       ctx.effect(() => removeStyle, 'point2ai: style cleanup');
+      const disposeLightbox = installLightboxEnhancer({
+        deliver: (markdown, sendNow) => activeDeliverFn?.(markdown, sendNow) ?? false,
+        onBatchSubmitted: () => activeRefreshFn?.(),
+      });
+      ctx.effect(() => disposeLightbox, 'point2ai: lightbox annotator cleanup');
       ctx.slots.inject('conversation.input.left', () =>
         ctx.slots.register(
           {
