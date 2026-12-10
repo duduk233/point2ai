@@ -1,6 +1,7 @@
 import type {
-  SourceLocation,
+  RectPx,
   SubmitWebBatchRequest,
+  WebElementReference,
   WebTarget,
 } from '@point2ai/protocol';
 import type {
@@ -11,6 +12,23 @@ import type {
   ToggleResponse,
 } from './messages.js';
 import {
+  createEmptyOverlayRefs,
+  createOverlayHost,
+} from './overlay-dom.js';
+import {
+  copyTextToClipboard,
+  ensurePageProbeScript,
+  mountCursorStyle,
+  nextAnimationFrame,
+  probeElementSourceLocation,
+  unmountCursorStyle,
+} from './page-bridge.js';
+import {
+  computeUnionRect,
+  findElementsInRegion,
+  normalizeDragRect,
+} from './region.js';
+import {
   buildBreadcrumb,
   buildCssSelector,
   extractAttributes,
@@ -20,7 +38,6 @@ import {
   renderWebBatchMarkdownPreview,
   sanitizeOuterHtml,
 } from './selector.js';
-import { CONTENT_STYLES } from './styles.js';
 import {
   type Point2D,
   computeHoverPillPosition,
@@ -31,9 +48,22 @@ import {
   resolvePinPosition,
 } from './utils.js';
 
+type PickerToolMode = 'box' | 'element';
+
+interface DragState {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+}
+
 interface AnnotatedItemDraft {
   id: string;
   element: Element;
+  elements: Element[];
+  selectionRect?: RectPx;
+  scrollAtCapture?: Point2D;
   note: string;
   confirmed: boolean;
   target: WebTarget;
@@ -52,46 +82,12 @@ interface ContentWindow extends Window {
   __POINT2AI_CONTENT_INITIALIZED__?: boolean;
 }
 
-const HOST_ID = 'point2ai-shadow-host';
-const CURSOR_STYLE_ID = 'point2ai-cursor-style';
-const PICKING_ATTR = 'data-point2ai-picking';
 const IS_MAC = isMacOs();
 const SUBMIT_SHORTCUT_LABEL = getSubmitShortcutLabel(IS_MAC);
 
-function nextAnimationFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() => resolve());
-  });
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 class Point2AiOverlay {
   private active = false;
+  private toolMode: PickerToolMode = 'box';
   private submitting = false;
   private attachScreenshot = true;
   private items: AnnotatedItemDraft[] = [];
@@ -101,11 +97,24 @@ class Point2AiOverlay {
   private previewOpen = false;
   private previewTab: 'prompt' | 'summary' = 'prompt';
   private hoveredEl: Element | null = null;
+  private hoveredItemId: string | null = null;
+  private focusedRefEl: Element | null = null;
+  private previewParentEl: Element | null = null;
+  private dragState: DragState | null = null;
+  private dragMatchedEls: Element[] = [];
+  private dragRafPending = false;
+  private popoverManuallyMoved = false;
+  private popoverDrag: {
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null = null;
+  private suppressNextClickUntil = 0;
   private lastMouseX: number | null = null;
   private lastMouseY: number | null = null;
   private hoverRafPending = false;
   private viewportRafPending = false;
-  private probeInjected = false;
   private snackbarTimer: number | null = null;
 
   private hostEl: HTMLDivElement | null = null;
@@ -113,22 +122,30 @@ class Point2AiOverlay {
   private rootEl: HTMLDivElement | null = null;
   private hoverBoxEl: HTMLDivElement | null = null;
   private hoverPillEl: HTMLDivElement | null = null;
+  private dragBoxEl: HTMLDivElement | null = null;
+  private dragPillEl: HTMLDivElement | null = null;
+  private previewMatchesEl: HTMLDivElement | null = null;
   private itemsLayerEl: HTMLDivElement | null = null;
   private popoverEl: HTMLDivElement | null = null;
+  private popoverHeaderEl: HTMLDivElement | null = null;
   private popoverBadgeEl: HTMLSpanElement | null = null;
   private popoverChipEl: HTMLSpanElement | null = null;
+  private popoverParentBtnEl: HTMLButtonElement | null = null;
+  private popoverRefChipsEl: HTMLDivElement | null = null;
   private popoverSourceEl: HTMLDivElement | null = null;
   private popoverTextareaEl: HTMLTextAreaElement | null = null;
-  private popoverErrorEl: HTMLDivElement | null = null;
   private popoverCancelBtn: HTMLButtonElement | null = null;
   private popoverConfirmBtn: HTMLButtonElement | null = null;
   private popoverDeleteBtn: HTMLButtonElement | null = null;
   private hudEl: HTMLDivElement | null = null;
+  private modeBoxBtnEl: HTMLButtonElement | null = null;
+  private modeElementBtnEl: HTMLButtonElement | null = null;
   private listToggleBtnEl: HTMLButtonElement | null = null;
   private listDropdownEl: HTMLDivElement | null = null;
   private listItemsEl: HTMLDivElement | null = null;
   private screenshotCheckboxEl: HTMLInputElement | null = null;
   private clearBtnEl: HTMLButtonElement | null = null;
+  private hudClearBtnEl: HTMLButtonElement | null = null;
   private previewBtnEl: HTMLButtonElement | null = null;
   private copyBtnEl: HTMLButtonElement | null = null;
   private submitBtnEl: HTMLButtonElement | null = null;
@@ -143,8 +160,15 @@ class Point2AiOverlay {
   private previewSubmitBtnEl: HTMLButtonElement | null = null;
   private snackbarEl: HTMLDivElement | null = null;
 
-  toggle(): boolean {
+  toggle(initialMode?: PickerToolMode, forceOpen = false): boolean {
+    if (initialMode) {
+      this.toolMode = initialMode;
+    }
     if (this.active) {
+      if (forceOpen) {
+        this.renderAll();
+        return true;
+      }
       this.exitPicker();
     } else {
       this.activate();
@@ -152,139 +176,81 @@ class Point2AiOverlay {
     return this.active;
   }
 
+  annotateContextTarget(target: Element | null, capturedAt: number): boolean {
+    this.toolMode = 'element';
+    if (!this.active) {
+      this.activate();
+    } else {
+      this.renderAll();
+    }
+
+    const fresh =
+      target &&
+      target.isConnected &&
+      Date.now() - capturedAt < 15_000 &&
+      target !== this.hostEl &&
+      !this.hostEl?.contains(target) &&
+      target.tagName !== 'HTML';
+
+    if (fresh) {
+      this.selectElement(target);
+      return true;
+    }
+
+    this.showSnackbar('已进入元素点选模式，点击目标元素即可批注');
+    return true;
+  }
+
+  isInsideOverlay(node: Node | null): boolean {
+    if (!node || !this.hostEl) return false;
+    return node === this.hostEl || this.hostEl.contains(node);
+  }
+
   private ensureHost(): void {
     if (this.hostEl && this.shadowRoot && this.hostEl.isConnected) {
       return;
     }
 
-    const existing = document.getElementById(HOST_ID);
-    if (existing) {
-      existing.remove();
-    }
-
-    const host = document.createElement('div');
-    host.id = HOST_ID;
-    const shadow = host.attachShadow({ mode: 'open' });
-
-    const style = document.createElement('style');
-    style.textContent = CONTENT_STYLES;
-    shadow.appendChild(style);
-
-    const root = document.createElement('div');
-    root.className = 'p2a-root';
-    root.innerHTML = `
-      <div class="p2a-hover-box"></div>
-      <div class="p2a-hover-pill"></div>
-      <div class="p2a-items-layer"></div>
-      <div class="p2a-popover" role="dialog" aria-label="point2ai 批注">
-        <div class="p2a-popover-header">
-          <span class="p2a-badge"></span>
-          <span class="p2a-chip"></span>
-        </div>
-        <div class="p2a-source-line" style="display:none"></div>
-        <textarea class="p2a-textarea" placeholder="描述你想修改的样式、交互或文案问题（Enter 确认并收起，Shift+Enter 换行）…"></textarea>
-        <div class="p2a-error-text" role="alert"></div>
-        <div class="p2a-popover-actions">
-          <button type="button" class="p2a-btn p2a-btn-danger" data-action="delete">删除</button>
-          <div class="p2a-popover-actions-right">
-            <button type="button" class="p2a-btn p2a-btn-text" data-action="cancel">取消</button>
-            <button type="button" class="p2a-btn p2a-btn-primary" data-action="confirm">确认 (Enter)</button>
-          </div>
-        </div>
-      </div>
-      <div class="p2a-list-dropdown" hidden role="region" aria-label="批注清单">
-        <div class="p2a-list-head">
-          <span>已添加批注（点击条目可重新展开编辑）</span>
-          <button type="button" class="p2a-btn p2a-btn-danger" data-action="clear">清空全部</button>
-        </div>
-        <div class="p2a-list-items"></div>
-      </div>
-      <div class="p2a-hud" role="toolbar" aria-label="point2ai 工具栏">
-        <span class="p2a-hud-brand">
-          <span class="p2a-hud-dot"></span>
-          <button type="button" class="p2a-hud-list-btn" data-action="toggle-list" aria-expanded="false">点击页面元素开始批注</button>
-        </span>
-        <span class="p2a-divider"></span>
-        <label class="p2a-check" title="提交至本地 Hub 时同步保存无涂鸦页面原图">
-          <input type="checkbox" checked data-action="toggle-screenshot" />
-          <span>附带原图</span>
-        </label>
-        <span class="p2a-divider"></span>
-        <div class="p2a-hud-actions">
-          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview" disabled>预览提示词</button>
-          <button type="button" class="p2a-btn p2a-btn-text" data-action="copy" disabled>复制</button>
-          <button type="button" class="p2a-btn p2a-btn-primary" data-action="submit" disabled>提交 (${SUBMIT_SHORTCUT_LABEL})</button>
-          <button type="button" class="p2a-btn p2a-btn-text" data-action="exit">退出 (Esc)</button>
-        </div>
-      </div>
-      <div class="p2a-preview-backdrop" hidden role="dialog" aria-modal="true" aria-label="预览发给 AI 的提示词">
-        <div class="p2a-preview-card">
-          <div class="p2a-preview-head">
-            <div>
-              <h3 class="p2a-preview-title">预览发给 AI 的提示词</h3>
-              <div class="p2a-preview-sub">定位标识与纯文本指令已解耦 · 支持提交前直接复制或逐条核对</div>
-            </div>
-            <div class="p2a-preview-tabs">
-              <button type="button" class="p2a-preview-tab is-active" data-preview-tab="prompt">AI 提示词</button>
-              <button type="button" class="p2a-preview-tab" data-preview-tab="summary">批注核对</button>
-            </div>
-          </div>
-          <div class="p2a-preview-body">
-            <pre class="p2a-preview-code"></pre>
-            <div class="p2a-preview-summary" hidden></div>
-          </div>
-          <div class="p2a-preview-footer">
-            <button type="button" class="p2a-btn p2a-btn-text" data-action="preview-back">返回继续标</button>
-            <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview-copy">复制提示词</button>
-            <button type="button" class="p2a-btn p2a-btn-primary" data-action="preview-submit">提交 (${SUBMIT_SHORTCUT_LABEL})</button>
-          </div>
-        </div>
-      </div>
-      <div class="p2a-snackbar" role="status" aria-live="polite"></div>
-    `;
-
-    shadow.appendChild(root);
-    document.documentElement.appendChild(host);
-
-    this.hostEl = host;
-    this.shadowRoot = shadow;
-    this.rootEl = root;
-    this.hoverBoxEl = root.querySelector('.p2a-hover-box');
-    this.hoverPillEl = root.querySelector('.p2a-hover-pill');
-    this.itemsLayerEl = root.querySelector('.p2a-items-layer');
-    this.popoverEl = root.querySelector('.p2a-popover');
-    this.popoverBadgeEl = root.querySelector('.p2a-badge');
-    this.popoverChipEl = root.querySelector('.p2a-chip');
-    this.popoverSourceEl = root.querySelector('.p2a-source-line');
-    this.popoverTextareaEl = root.querySelector('.p2a-textarea');
-    this.popoverErrorEl = root.querySelector('.p2a-error-text');
-    this.popoverCancelBtn = root.querySelector('[data-action="cancel"]');
-    this.popoverConfirmBtn = root.querySelector('[data-action="confirm"]');
-    this.popoverDeleteBtn = root.querySelector('[data-action="delete"]');
-    this.hudEl = root.querySelector('.p2a-hud');
-    this.listToggleBtnEl = root.querySelector('[data-action="toggle-list"]');
-    this.listDropdownEl = root.querySelector('.p2a-list-dropdown');
-    this.listItemsEl = root.querySelector('.p2a-list-items');
-    this.screenshotCheckboxEl = root.querySelector('[data-action="toggle-screenshot"]');
-    this.clearBtnEl = root.querySelector('[data-action="clear"]');
-    this.previewBtnEl = root.querySelector('[data-action="preview"]');
-    this.copyBtnEl = root.querySelector('[data-action="copy"]');
-    this.submitBtnEl = root.querySelector('[data-action="submit"]');
-    this.exitBtnEl = root.querySelector('[data-action="exit"]');
-    this.previewBackdropEl = root.querySelector('.p2a-preview-backdrop');
-    this.previewTabPromptEl = root.querySelector('[data-preview-tab="prompt"]');
-    this.previewTabSummaryEl = root.querySelector('[data-preview-tab="summary"]');
-    this.previewCodeEl = root.querySelector('.p2a-preview-code');
-    this.previewSummaryEl = root.querySelector('.p2a-preview-summary');
-    this.previewBackBtnEl = root.querySelector('[data-action="preview-back"]');
-    this.previewCopyBtnEl = root.querySelector('[data-action="preview-copy"]');
-    this.previewSubmitBtnEl = root.querySelector('[data-action="preview-submit"]');
-    this.snackbarEl = root.querySelector('.p2a-snackbar');
-
+    Object.assign(this, createOverlayHost(SUBMIT_SHORTCUT_LABEL));
     this.bindUiEvents();
   }
 
   private bindUiEvents(): void {
+    this.popoverHeaderEl?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.popoverEl || !this.popoverHeaderEl) return;
+      if (e.target instanceof Element && e.target.closest('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = this.popoverEl.getBoundingClientRect();
+      this.popoverDrag = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origLeft: rect.left,
+        origTop: rect.top,
+      };
+      this.popoverHeaderEl.classList.add('is-dragging');
+    });
+
+    this.popoverParentBtnEl?.addEventListener('click', () => {
+      this.stepActiveItemToParent();
+    });
+
+    this.popoverParentBtnEl?.addEventListener('mouseenter', () => {
+      if (!this.activeItemId) return;
+      const item = this.items.find((i) => i.id === this.activeItemId);
+      if (item && item.elements.length === 1 && this.canStepToParent(item.element)) {
+        this.previewParentEl = item.element.parentElement;
+        this.renderMatchHighlights();
+      }
+    });
+
+    this.popoverParentBtnEl?.addEventListener('mouseleave', () => {
+      if (this.previewParentEl) {
+        this.previewParentEl = null;
+        this.renderMatchHighlights();
+      }
+    });
+
     this.popoverConfirmBtn?.addEventListener('click', () => {
       this.confirmActivePopover();
     });
@@ -300,8 +266,16 @@ class Point2AiOverlay {
     });
 
     this.popoverTextareaEl?.addEventListener('input', () => {
-      this.clearPopoverValidationError();
+      this.syncConfirmButtonLabel();
       this.renderHud();
+    });
+
+    this.modeBoxBtnEl?.addEventListener('click', () => {
+      this.setToolMode('box');
+    });
+
+    this.modeElementBtnEl?.addEventListener('click', () => {
+      this.setToolMode('element');
     });
 
     this.popoverTextareaEl?.addEventListener('keydown', (e) => {
@@ -354,7 +328,11 @@ class Point2AiOverlay {
     });
 
     this.clearBtnEl?.addEventListener('click', () => {
-      this.clearAllItems();
+      this.clearAllItems(true);
+    });
+
+    this.hudClearBtnEl?.addEventListener('click', () => {
+      this.clearAllItems(true);
     });
 
     this.previewBtnEl?.addEventListener('click', () => {
@@ -406,74 +384,35 @@ class Point2AiOverlay {
     return IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   }
 
-  private mountCursorStyle(): void {
-    document.documentElement.setAttribute(PICKING_ATTR, '1');
-    if (document.getElementById(CURSOR_STYLE_ID)) return;
-    const styleEl = document.createElement('style');
-    styleEl.id = CURSOR_STYLE_ID;
-    styleEl.textContent = `html[${PICKING_ATTR}="1"], html[${PICKING_ATTR}="1"] * { cursor: crosshair !important; }`;
-    (document.head || document.documentElement).appendChild(styleEl);
+  private setToolMode(mode: PickerToolMode): void {
+    if (this.toolMode === mode) return;
+    this.toolMode = mode;
+    this.resetDragState();
+    this.renderToolMode();
+    this.renderHud();
   }
 
-  private unmountCursorStyle(): void {
-    document.documentElement.removeAttribute(PICKING_ATTR);
-    document.getElementById(CURSOR_STYLE_ID)?.remove();
+  private renderToolMode(): void {
+    const isBox = this.toolMode === 'box';
+    this.modeBoxBtnEl?.classList.toggle('is-active', isBox);
+    this.modeElementBtnEl?.classList.toggle('is-active', !isBox);
   }
 
-  private ensurePageProbe(): void {
-    if (this.probeInjected) return;
-    if (document.querySelector('script[data-point2ai-probe-script="1"]')) {
-      this.probeInjected = true;
-      return;
-    }
-
-    try {
-      const script = document.createElement('script');
-      script.src = chrome.runtime.getURL('page-probe.js');
-      script.dataset.point2aiProbeScript = '1';
-      script.async = false;
-      (document.head || document.documentElement).appendChild(script);
-      this.probeInjected = true;
-    } catch {
-      // Non-fatal if CSP blocks external extension script
-    }
-  }
-
-  private probeSourceLocation(el: Element): SourceLocation | undefined {
-    const reqId = `p2a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    let result: SourceLocation | undefined;
-
-    const onResponse = (event: Event) => {
-      const detail = (event as CustomEvent<{ requestId?: string; sourceLocation?: SourceLocation }>)
-        .detail;
-      if (detail?.requestId === reqId) {
-        result = detail.sourceLocation;
-      }
-    };
-
-    document.addEventListener('point2ai:probe-response', onResponse);
-    el.setAttribute('data-point2ai-probe', reqId);
-
-    try {
-      document.dispatchEvent(
-        new CustomEvent('point2ai:probe-request', {
-          detail: { requestId: reqId },
-        }),
-      );
-    } finally {
-      el.removeAttribute('data-point2ai-probe');
-      document.removeEventListener('point2ai:probe-response', onResponse);
-    }
-
-    return result;
+  private resetDragState(): void {
+    this.dragState = null;
+    this.dragMatchedEls = [];
+    this.dragRafPending = false;
+    if (this.dragBoxEl) this.dragBoxEl.style.display = 'none';
+    if (this.dragPillEl) this.dragPillEl.style.display = 'none';
+    this.renderMatchHighlights();
   }
 
   private activate(): void {
     if (this.active) return;
     this.active = true;
     this.ensureHost();
-    this.ensurePageProbe();
-    this.mountCursorStyle();
+    ensurePageProbeScript();
+    mountCursorStyle();
 
     if (this.snackbarTimer !== null) {
       window.clearTimeout(this.snackbarTimer);
@@ -486,15 +425,18 @@ class Point2AiOverlay {
     if (this.screenshotCheckboxEl) {
       this.screenshotCheckboxEl.checked = this.attachScreenshot;
     }
+    this.renderToolMode();
 
-    document.addEventListener('pointerdown', this.handlePointerBlock, true);
+    document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
+    document.addEventListener('pointermove', this.handleDocumentPointerMove, true);
+    document.addEventListener('pointerup', this.handleDocumentPointerUp, true);
+    document.addEventListener('pointercancel', this.handleDocumentPointerCancel, true);
     document.addEventListener('mousedown', this.handlePointerBlock, true);
     document.addEventListener('mouseup', this.handlePointerBlock, true);
     document.addEventListener('touchstart', this.handlePointerBlock, {
       capture: true,
       passive: false,
     });
-    document.addEventListener('mousemove', this.handleMouseMove, true);
     document.addEventListener('click', this.handleDocumentClick, true);
     document.addEventListener('keydown', this.handleKeyDown, true);
     window.addEventListener('scroll', this.handleViewportChange, true);
@@ -523,19 +465,25 @@ class Point2AiOverlay {
   private deactivate(keepSnackbar = false): void {
     this.active = false;
     this.hoveredEl = null;
+    this.hoveredItemId = null;
+    this.focusedRefEl = null;
+    this.previewParentEl = null;
     this.activeItemId = null;
     this.lastMouseX = null;
     this.lastMouseY = null;
     this.hoverRafPending = false;
     this.viewportRafPending = false;
+    this.resetDragState();
 
-    this.unmountCursorStyle();
+    unmountCursorStyle();
 
-    document.removeEventListener('pointerdown', this.handlePointerBlock, true);
+    document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
+    document.removeEventListener('pointermove', this.handleDocumentPointerMove, true);
+    document.removeEventListener('pointerup', this.handleDocumentPointerUp, true);
+    document.removeEventListener('pointercancel', this.handleDocumentPointerCancel, true);
     document.removeEventListener('mousedown', this.handlePointerBlock, true);
     document.removeEventListener('mouseup', this.handlePointerBlock, true);
     document.removeEventListener('touchstart', this.handlePointerBlock, true);
-    document.removeEventListener('mousemove', this.handleMouseMove, true);
     document.removeEventListener('click', this.handleDocumentClick, true);
     document.removeEventListener('keydown', this.handleKeyDown, true);
     window.removeEventListener('scroll', this.handleViewportChange, true);
@@ -550,6 +498,7 @@ class Point2AiOverlay {
     if (keepSnackbar) {
       if (this.hudEl) this.hudEl.style.display = 'none';
       if (this.itemsLayerEl) this.itemsLayerEl.style.display = 'none';
+      if (this.previewMatchesEl) this.previewMatchesEl.replaceChildren();
       return;
     }
 
@@ -563,40 +512,7 @@ class Point2AiOverlay {
   private destroyHost(): void {
     this.itemNodes.clear();
     this.hostEl?.remove();
-    this.hostEl = null;
-    this.shadowRoot = null;
-    this.rootEl = null;
-    this.hoverBoxEl = null;
-    this.hoverPillEl = null;
-    this.itemsLayerEl = null;
-    this.popoverEl = null;
-    this.popoverBadgeEl = null;
-    this.popoverChipEl = null;
-    this.popoverSourceEl = null;
-    this.popoverTextareaEl = null;
-    this.popoverErrorEl = null;
-    this.popoverCancelBtn = null;
-    this.popoverConfirmBtn = null;
-    this.popoverDeleteBtn = null;
-    this.hudEl = null;
-    this.listToggleBtnEl = null;
-    this.listDropdownEl = null;
-    this.listItemsEl = null;
-    this.screenshotCheckboxEl = null;
-    this.clearBtnEl = null;
-    this.previewBtnEl = null;
-    this.copyBtnEl = null;
-    this.submitBtnEl = null;
-    this.exitBtnEl = null;
-    this.previewBackdropEl = null;
-    this.previewTabPromptEl = null;
-    this.previewTabSummaryEl = null;
-    this.previewCodeEl = null;
-    this.previewSummaryEl = null;
-    this.previewBackBtnEl = null;
-    this.previewCopyBtnEl = null;
-    this.previewSubmitBtnEl = null;
-    this.snackbarEl = null;
+    Object.assign(this, createEmptyOverlayRefs());
   }
 
   private isInsideHost(event: Event): boolean {
@@ -624,8 +540,82 @@ class Point2AiOverlay {
     event.stopImmediatePropagation();
   };
 
-  private handleMouseMove = (event: MouseEvent): void => {
+  private handleDocumentPointerDown = (event: PointerEvent): void => {
     if (!this.active) return;
+    if (this.isInsideHost(event)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    if (this.previewOpen || event.button !== 0) return;
+
+    if (this.toolMode === 'box') {
+      this.dragState = {
+        startX: event.clientX,
+        startY: event.clientY,
+        curX: event.clientX,
+        curY: event.clientY,
+        active: false,
+      };
+    }
+  };
+
+  private handleDocumentPointerMove = (event: PointerEvent): void => {
+    if (!this.active) return;
+
+    if (this.popoverDrag && this.popoverEl) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.popoverManuallyMoved = true;
+      const popW = this.popoverEl.offsetWidth || 348;
+      const popH = this.popoverEl.offsetHeight || 220;
+      const maxLeft = Math.max(12, window.innerWidth - popW - 12);
+      const maxTop = Math.max(12, window.innerHeight - this.getHudReserveHeight() - popH);
+      const nextLeft = Math.max(
+        12,
+        Math.min(maxLeft, this.popoverDrag.origLeft + (event.clientX - this.popoverDrag.startX)),
+      );
+      const nextTop = Math.max(
+        12,
+        Math.min(maxTop, this.popoverDrag.origTop + (event.clientY - this.popoverDrag.startY)),
+      );
+      this.popoverEl.style.left = `${nextLeft}px`;
+      this.popoverEl.style.top = `${nextTop}px`;
+      return;
+    }
+
+    if (this.dragState) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+
+      this.dragState.curX = event.clientX;
+      this.dragState.curY = event.clientY;
+
+      if (!this.dragState.active) {
+        const dist = Math.hypot(
+          this.dragState.curX - this.dragState.startX,
+          this.dragState.curY - this.dragState.startY,
+        );
+        if (dist >= 6) {
+          this.dragState.active = true;
+          this.hoveredEl = null;
+          this.renderHover();
+        }
+      }
+
+      if (this.dragState.active && !this.dragRafPending) {
+        this.dragRafPending = true;
+        window.requestAnimationFrame(() => {
+          this.dragRafPending = false;
+          if (this.active && this.dragState?.active) {
+            this.renderDragSelection();
+          }
+        });
+      }
+      return;
+    }
 
     if (this.isInsideHost(event)) {
       this.lastMouseX = null;
@@ -643,10 +633,66 @@ class Point2AiOverlay {
       this.hoverRafPending = true;
       window.requestAnimationFrame(() => {
         this.hoverRafPending = false;
-        if (this.active) {
+        if (this.active && !this.dragState?.active) {
           this.renderHover();
         }
       });
+    }
+  };
+
+  private handleDocumentPointerUp = (event: PointerEvent): void => {
+    if (!this.active) return;
+
+    if (this.popoverDrag) {
+      this.popoverDrag = null;
+      this.popoverHeaderEl?.classList.remove('is-dragging');
+      return;
+    }
+
+    if (!this.dragState) {
+      if (!this.isInsideHost(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    const finished = this.dragState;
+    this.resetDragState();
+    this.suppressNextClickUntil = Date.now() + 250;
+
+    if (event.button !== 0) return;
+
+    if (finished.active) {
+      const dragRect = normalizeDragRect(
+        finished.startX,
+        finished.startY,
+        event.clientX,
+        event.clientY,
+      );
+      const matched = findElementsInRegion(document, dragRect, this.hostEl);
+      this.selectRegion(dragRect, matched);
+      return;
+    }
+
+    const target = this.pickTargetAt(event.clientX, event.clientY);
+    if (target) {
+      this.selectElement(target);
+    }
+  };
+
+  private handleDocumentPointerCancel = (): void => {
+    if (this.popoverDrag) {
+      this.popoverDrag = null;
+      this.popoverHeaderEl?.classList.remove('is-dragging');
+    }
+    if (this.dragState) {
+      this.resetDragState();
     }
   };
 
@@ -658,6 +704,7 @@ class Point2AiOverlay {
     event.stopPropagation();
     event.stopImmediatePropagation();
 
+    if (Date.now() < this.suppressNextClickUntil) return;
     if (event.button !== 0) return;
 
     const target = this.pickTargetAt(event.clientX, event.clientY);
@@ -677,7 +724,9 @@ class Point2AiOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (this.previewOpen) {
+      if (this.dragState) {
+        this.resetDragState();
+      } else if (this.previewOpen) {
         this.closePreviewModal();
       } else if (this.listOpen) {
         this.toggleListDropdown(false);
@@ -693,6 +742,18 @@ class Point2AiOverlay {
       event.preventDefault();
       event.stopPropagation();
       void this.submitAll();
+      return;
+    }
+
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      const lower = event.key.toLowerCase();
+      if (lower === 'b') {
+        event.preventDefault();
+        this.setToolMode('box');
+      } else if (lower === 'p') {
+        event.preventDefault();
+        this.setToolMode('element');
+      }
     }
   };
 
@@ -711,24 +772,16 @@ class Point2AiOverlay {
 
       this.renderHover();
       this.renderItems();
+      this.renderMatchHighlights();
       this.positionPopover();
     });
   };
 
-  private captureTarget(el: Element): WebTarget {
+  private captureElementReference(el: Element): WebElementReference {
     const rect = el.getBoundingClientRect();
-    const selector = buildCssSelector(el);
-    const breadcrumb = buildBreadcrumb(el);
-    const computedStyles = extractComputedStyles(el);
-    const attributes = extractAttributes(el);
-    const textPreview = extractTextPreview(el);
-    const outerHtmlSnippet = sanitizeOuterHtml(el, 1200);
-    const sourceLocation = this.probeSourceLocation(el);
-
     return {
-      kind: 'web',
-      selector,
-      breadcrumb,
+      selector: buildCssSelector(el),
+      breadcrumb: buildBreadcrumb(el),
       tagName: el.tagName.toLowerCase(),
       rect: {
         x: Math.round(rect.left),
@@ -736,11 +789,28 @@ class Point2AiOverlay {
         w: Math.max(0, Math.round(rect.width)),
         h: Math.max(0, Math.round(rect.height)),
       },
-      textPreview,
-      attributes,
-      computedStyles,
-      outerHtmlSnippet,
-      sourceLocation,
+      textPreview: extractTextPreview(el),
+      attributes: extractAttributes(el),
+      computedStyles: extractComputedStyles(el),
+      outerHtmlSnippet: sanitizeOuterHtml(el, 1200),
+      sourceLocation: probeElementSourceLocation(el),
+    };
+  }
+
+  private captureDraftTarget(elements: Element[], selectionRect?: RectPx): WebTarget {
+    const connected = elements.filter((el) => el.isConnected);
+    const activeEls = connected.length > 0 ? connected : elements;
+    const refs = activeEls.map((el) => this.captureElementReference(el));
+    const primary = refs[0]!;
+    const unionRect =
+      computeUnionRect(refs.map((r) => r.rect)) ?? selectionRect ?? primary.rect;
+
+    return {
+      kind: 'web',
+      ...primary,
+      rect: unionRect,
+      ...(selectionRect ? { selectionRect } : {}),
+      ...(refs.length > 1 ? { references: refs } : {}),
     };
   }
 
@@ -748,7 +818,7 @@ class Point2AiOverlay {
     if (!this.activeItemId) return;
     const current = this.items.find((i) => i.id === this.activeItemId);
     const trimmed = this.popoverTextareaEl?.value.trim() ?? '';
-    if (trimmed) {
+    if (trimmed || (current && current.elements.length > 1)) {
       this.confirmActivePopover();
     } else if (current && !current.confirmed) {
       this.items = this.items.filter((i) => i.id !== current.id);
@@ -765,7 +835,7 @@ class Point2AiOverlay {
     }
     this.flushOpenPopoverBeforeSwitch();
 
-    const existing = this.items.find((i) => i.element === el);
+    const existing = this.items.find((i) => i.elements.length === 1 && i.element === el);
     if (existing) {
       this.openPopover(existing.id);
       this.renderAll();
@@ -775,9 +845,10 @@ class Point2AiOverlay {
     const draft: AnnotatedItemDraft = {
       id: `item_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       element: el,
+      elements: [el],
       note: '',
       confirmed: false,
-      target: this.captureTarget(el),
+      target: this.captureDraftTarget([el]),
     };
 
     this.items.push(draft);
@@ -786,18 +857,164 @@ class Point2AiOverlay {
     this.renderAll();
   }
 
-  private clearPopoverValidationError(): void {
-    this.popoverTextareaEl?.classList.remove('invalid');
-    if (this.popoverErrorEl) {
-      this.popoverErrorEl.textContent = '';
-      this.popoverErrorEl.classList.remove('show');
+  private selectRegion(selectionRect: RectPx, matched: Element[]): void {
+    if (matched.length === 0) {
+      this.showSnackbar('框选区域内未命中可引用的网页元素');
+      return;
     }
+
+    if (this.listOpen) {
+      this.toggleListDropdown(false);
+    }
+    this.flushOpenPopoverBeforeSwitch();
+
+    const captureScroll = { x: window.scrollX, y: window.scrollY };
+
+    if (matched.length === 1) {
+      const singleEl = matched[0]!;
+      const existing = this.items.find((i) => i.elements.length === 1 && i.element === singleEl);
+      if (existing) {
+        existing.selectionRect = selectionRect;
+        existing.scrollAtCapture = captureScroll;
+        existing.target = this.captureDraftTarget([singleEl], selectionRect);
+        this.openPopover(existing.id);
+        this.renderAll();
+        return;
+      }
+    }
+
+    const draft: AnnotatedItemDraft = {
+      id: `item_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      element: matched[0]!,
+      elements: [...matched],
+      selectionRect,
+      scrollAtCapture: captureScroll,
+      note: '',
+      confirmed: false,
+      target: this.captureDraftTarget(matched, selectionRect),
+    };
+
+    this.items.push(draft);
+    this.renderItems();
+    this.openPopover(draft.id);
+    this.renderAll();
+  }
+
+  private formatShortElementLabel(el: Element, ref?: WebElementReference): string {
+    const comp = ref?.sourceLocation?.componentName;
+    if (comp) return `<${comp}>`;
+    const tag = el.tagName.toLowerCase();
+    if (el.id) return `${tag}#${el.id}`;
+    const firstClass = el.classList.length > 0 && el.classList[0] ? `.${el.classList[0]}` : '';
+    const txt = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 14);
+    return txt ? `${tag}${firstClass} "${txt}"` : `${tag}${firstClass}`;
+  }
+
+  private canStepToParent(el: Element): boolean {
+    const parent = el.parentElement;
+    if (!parent) return false;
+    const tag = parent.tagName.toUpperCase();
+    return tag !== 'BODY' && tag !== 'HTML';
+  }
+
+  private stepActiveItemToParent(): void {
+    if (!this.activeItemId) return;
+    const item = this.items.find((i) => i.id === this.activeItemId);
+    if (!item || item.elements.length !== 1 || !this.canStepToParent(item.element)) return;
+
+    const parent = item.element.parentElement!;
+    this.previewParentEl = null;
+    this.focusedRefEl = null;
+    item.element = parent;
+    item.elements = [parent];
+    item.selectionRect = undefined;
+    item.scrollAtCapture = undefined;
+    item.note = this.popoverTextareaEl?.value ?? item.note;
+    item.target = this.captureDraftTarget([parent]);
+
+    this.openPopover(item.id);
+    this.renderAll();
+  }
+
+  private removeRefElement(itemId: string, el: Element): void {
+    const item = this.items.find((i) => i.id === itemId);
+    if (!item || item.elements.length <= 1) return;
+
+    this.focusedRefEl = null;
+    item.elements = item.elements.filter((candidate) => candidate !== el);
+    item.element = item.elements[0]!;
+    item.note = this.popoverTextareaEl?.value ?? item.note;
+    item.target = this.captureDraftTarget(item.elements, item.selectionRect);
+
+    this.openPopover(item.id);
+    this.renderAll();
+  }
+
+  private syncConfirmButtonLabel(): void {
+    if (!this.popoverConfirmBtn || !this.popoverTextareaEl) return;
+    const hasNote = this.popoverTextareaEl.value.trim().length > 0;
+    this.popoverConfirmBtn.textContent = hasNote ? '确认 (Enter)' : '仅引用 (Enter)';
+  }
+
+  private renderPopoverRefChips(item: AnnotatedItemDraft): void {
+    if (!this.popoverRefChipsEl) return;
+    this.popoverRefChipsEl.replaceChildren();
+
+    if (item.elements.length <= 1) {
+      this.popoverRefChipsEl.hidden = true;
+      return;
+    }
+
+    this.popoverRefChipsEl.hidden = false;
+    item.elements.forEach((el, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'p2a-ref-chip';
+
+      const idxBadge = document.createElement('span');
+      idxBadge.className = 'p2a-ref-chip-idx';
+      idxBadge.textContent = String(idx + 1);
+
+      const ref = item.target.references?.[idx];
+      const label = document.createElement('span');
+      label.className = 'p2a-ref-chip-label';
+      label.textContent = this.formatShortElementLabel(el, ref);
+      label.title = ref?.selector || label.textContent;
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'p2a-ref-chip-remove';
+      rmBtn.textContent = '×';
+      rmBtn.title = '移除此组件引用';
+      rmBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.removeRefElement(item.id, el);
+      });
+
+      chip.addEventListener('mouseenter', () => {
+        this.focusedRefEl = el;
+        this.renderMatchHighlights();
+      });
+      chip.addEventListener('mouseleave', () => {
+        if (this.focusedRefEl === el) {
+          this.focusedRefEl = null;
+          this.renderMatchHighlights();
+        }
+      });
+
+      chip.append(idxBadge, label, rmBtn);
+      this.popoverRefChipsEl?.appendChild(chip);
+    });
   }
 
   private openPopover(itemId: string): void {
     const item = this.items.find((i) => i.id === itemId);
     if (!item || !this.popoverEl || !this.popoverTextareaEl) return;
 
+    this.focusedRefEl = null;
+    this.previewParentEl = null;
+    this.popoverManuallyMoved = false;
+    this.popoverDrag = null;
+    this.popoverHeaderEl?.classList.remove('is-dragging');
     this.activeItemId = itemId;
     const index = this.items.indexOf(item) + 1;
 
@@ -805,12 +1022,24 @@ class Point2AiOverlay {
       this.popoverBadgeEl.textContent = `#${index}`;
     }
     if (this.popoverChipEl) {
-      this.popoverChipEl.textContent = item.target.selector;
-      this.popoverChipEl.title = item.target.selector;
+      if (item.elements.length > 1) {
+        this.popoverChipEl.textContent = `框选 ${item.elements.length} 个组件引用`;
+        this.popoverChipEl.title =
+          item.target.references?.map((r) => r.selector).join('\n') || item.target.selector;
+      } else {
+        this.popoverChipEl.textContent = item.target.selector;
+        this.popoverChipEl.title = item.target.selector;
+      }
     }
+    if (this.popoverParentBtnEl) {
+      this.popoverParentBtnEl.hidden =
+        item.elements.length !== 1 || !this.canStepToParent(item.element);
+    }
+    this.renderPopoverRefChips(item);
+
     if (this.popoverSourceEl) {
       const loc = item.target.sourceLocation;
-      if (loc) {
+      if (loc && item.elements.length === 1) {
         const lineStr = loc.line ? `:${loc.line}` : '';
         this.popoverSourceEl.textContent = `${loc.file}${lineStr}${loc.componentName ? ` (${loc.componentName})` : ''}`;
         this.popoverSourceEl.style.display = 'block';
@@ -820,11 +1049,14 @@ class Point2AiOverlay {
     }
 
     this.popoverTextareaEl.value = item.note;
-    this.clearPopoverValidationError();
+    this.syncConfirmButtonLabel();
     this.popoverEl.classList.add('open');
     this.positionPopover();
 
     window.requestAnimationFrame(() => {
+      if (!this.popoverManuallyMoved) {
+        this.positionPopover();
+      }
       this.popoverTextareaEl?.focus();
     });
   }
@@ -834,25 +1066,14 @@ class Point2AiOverlay {
     const item = this.items.find((i) => i.id === this.activeItemId);
     if (!item) return;
 
-    const note = this.popoverTextareaEl.value.trim();
-    if (!note) {
-      this.popoverTextareaEl.classList.add('invalid');
-      if (this.popoverErrorEl) {
-        this.popoverErrorEl.textContent = '请输入批注内容';
-        this.popoverErrorEl.classList.add('show');
-      }
-      this.positionPopover();
-      this.popoverTextareaEl.focus();
-      return;
-    }
-
-    item.note = note;
+    item.note = this.popoverTextareaEl.value.trim();
     item.confirmed = true;
-    if (item.element.isConnected) {
-      item.target = this.captureTarget(item.element);
+    if (item.elements.some((el) => el.isConnected)) {
+      item.target = this.captureDraftTarget(item.elements, item.selectionRect);
     }
     this.activeItemId = null;
-    this.clearPopoverValidationError();
+    this.focusedRefEl = null;
+    this.previewParentEl = null;
     this.popoverEl?.classList.remove('open');
     this.renderAll();
   }
@@ -864,27 +1085,37 @@ class Point2AiOverlay {
       this.items = this.items.filter((i) => i.id !== item.id);
     }
     this.activeItemId = null;
-    this.clearPopoverValidationError();
+    this.focusedRefEl = null;
+    this.previewParentEl = null;
     this.popoverEl?.classList.remove('open');
     this.renderAll();
   }
 
   private deleteItem(itemId: string): void {
     this.items = this.items.filter((i) => i.id !== itemId);
+    if (this.hoveredItemId === itemId) {
+      this.hoveredItemId = null;
+    }
     if (this.activeItemId === itemId) {
       this.activeItemId = null;
-      this.clearPopoverValidationError();
+      this.focusedRefEl = null;
+      this.previewParentEl = null;
       this.popoverEl?.classList.remove('open');
     }
     this.renderAll();
   }
 
-  private clearAllItems(): void {
+  private clearAllItems(notify = false): void {
     this.items = [];
     this.activeItemId = null;
-    this.clearPopoverValidationError();
+    this.hoveredItemId = null;
+    this.focusedRefEl = null;
+    this.previewParentEl = null;
     this.popoverEl?.classList.remove('open');
     this.renderAll();
+    if (notify) {
+      this.showSnackbar('已清空批注，可重新框选', 2200);
+    }
   }
 
   private getHudReserveHeight(): number {
@@ -905,7 +1136,12 @@ class Point2AiOverlay {
 
   private renderHover(): void {
     if (!this.hoverBoxEl || !this.hoverPillEl) return;
-    if (!this.hoveredEl || !this.hoveredEl.isConnected) {
+    if (
+      this.dragState?.active ||
+      this.activeItemId !== null ||
+      !this.hoveredEl ||
+      !this.hoveredEl.isConnected
+    ) {
       this.hoverBoxEl.style.display = 'none';
       this.hoverPillEl.style.display = 'none';
       return;
@@ -941,6 +1177,163 @@ class Point2AiOverlay {
     this.hoverPillEl.style.left = `${pos.left}px`;
   }
 
+  private renderDragSelection(): void {
+    if (!this.dragBoxEl || !this.dragPillEl || !this.dragState?.active) return;
+    const r = normalizeDragRect(
+      this.dragState.startX,
+      this.dragState.startY,
+      this.dragState.curX,
+      this.dragState.curY,
+    );
+
+    this.dragBoxEl.style.display = 'block';
+    this.dragBoxEl.style.left = `${r.x}px`;
+    this.dragBoxEl.style.top = `${r.y}px`;
+    this.dragBoxEl.style.width = `${r.w}px`;
+    this.dragBoxEl.style.height = `${r.h}px`;
+
+    this.dragMatchedEls = findElementsInRegion(document, r, this.hostEl);
+    this.renderMatchHighlights();
+
+    const hitText =
+      this.dragMatchedEls.length > 0 ? ` · 命中 ${this.dragMatchedEls.length} 个组件` : '';
+    this.dragPillEl.textContent = `${r.w}×${r.h}${hitText}`;
+    this.dragPillEl.style.display = 'block';
+
+    const pillW = this.dragPillEl.offsetWidth || 120;
+    const pillH = this.dragPillEl.offsetHeight || 24;
+    const pos = computeHoverPillPosition(
+      { left: r.x, top: r.y, bottom: r.y + r.h },
+      pillW,
+      pillH,
+      window.innerWidth,
+      window.innerHeight,
+      this.getHudReserveHeight(),
+    );
+    this.dragPillEl.style.left = `${pos.left}px`;
+    this.dragPillEl.style.top = `${pos.top}px`;
+  }
+
+  private getItemSelectionViewportRect(item: AnnotatedItemDraft): RectPx | null {
+    if (!item.selectionRect) return null;
+    const dx = item.scrollAtCapture ? window.scrollX - item.scrollAtCapture.x : 0;
+    const dy = item.scrollAtCapture ? window.scrollY - item.scrollAtCapture.y : 0;
+    return {
+      x: Math.round(item.selectionRect.x - dx),
+      y: Math.round(item.selectionRect.y - dy),
+      w: item.selectionRect.w,
+      h: item.selectionRect.h,
+    };
+  }
+
+  private renderMatchHighlights(): void {
+    if (!this.previewMatchesEl) return;
+    const frag = document.createDocumentFragment();
+    let elementsToHighlight: Element[] = [];
+    let highlightItem: AnnotatedItemDraft | undefined;
+
+    if (this.dragState?.active) {
+      elementsToHighlight = this.dragMatchedEls;
+    } else {
+      const targetId = this.hoveredItemId ?? this.activeItemId;
+      highlightItem = targetId ? this.items.find((i) => i.id === targetId) : undefined;
+      if (highlightItem && (highlightItem.elements.length > 1 || targetId === this.hoveredItemId)) {
+        elementsToHighlight = highlightItem.elements;
+      }
+    }
+
+    // Show the user's original dragged region footprint if it noticeably wraps the matched components
+    if (highlightItem) {
+      const scopeRect = this.getItemSelectionViewportRect(highlightItem);
+      const itemRect = this.getItemViewportRect(highlightItem);
+      if (scopeRect && itemRect) {
+        const differs =
+          Math.abs(scopeRect.x - itemRect.left) > 12 ||
+          Math.abs(scopeRect.y - itemRect.top) > 12 ||
+          Math.abs(scopeRect.w - itemRect.width) > 12 ||
+          Math.abs(scopeRect.h - itemRect.height) > 12;
+        if (differs) {
+          const scopeNode = document.createElement('div');
+          scopeNode.className = 'p2a-scope-box';
+          scopeNode.style.transform = `translate3d(${scopeRect.x}px, ${scopeRect.y}px, 0)`;
+          scopeNode.style.width = `${scopeRect.w}px`;
+          scopeNode.style.height = `${scopeRect.h}px`;
+          frag.appendChild(scopeNode);
+        }
+      }
+    }
+
+    const showNumberBadges = elementsToHighlight.length > 1;
+    const hasSpotlight =
+      this.focusedRefEl !== null && elementsToHighlight.includes(this.focusedRefEl);
+
+    elementsToHighlight.forEach((el, idx) => {
+      if (!el.isConnected) return;
+      const rect = el.getBoundingClientRect();
+      if (isRectOutsideViewport(rect, window.innerWidth, window.innerHeight)) return;
+
+      const node = document.createElement('div');
+      const spotlightClass = hasSpotlight
+        ? el === this.focusedRefEl
+          ? ' is-focused'
+          : ' is-dimmed'
+        : '';
+      node.className = `p2a-preview-match${spotlightClass}`;
+      node.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+      node.style.width = `${rect.width}px`;
+      node.style.height = `${rect.height}px`;
+
+      if (showNumberBadges) {
+        const badge = document.createElement('span');
+        badge.className = 'p2a-match-badge';
+        badge.textContent = String(idx + 1);
+        node.appendChild(badge);
+      }
+
+      frag.appendChild(node);
+    });
+
+    if (this.previewParentEl && this.previewParentEl.isConnected) {
+      const parentRect = this.previewParentEl.getBoundingClientRect();
+      if (!isRectOutsideViewport(parentRect, window.innerWidth, window.innerHeight)) {
+        const parentNode = document.createElement('div');
+        parentNode.className = 'p2a-parent-preview';
+        parentNode.style.transform = `translate3d(${parentRect.left}px, ${parentRect.top}px, 0)`;
+        parentNode.style.width = `${parentRect.width}px`;
+        parentNode.style.height = `${parentRect.height}px`;
+        frag.appendChild(parentNode);
+      }
+    }
+
+    this.previewMatchesEl.replaceChildren(frag);
+  }
+
+  private getItemViewportRect(item: AnnotatedItemDraft): {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } | null {
+    const rects = item.elements
+      .filter((el) => el.isConnected)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height };
+      });
+    const union = computeUnionRect(rects) ?? item.selectionRect;
+    if (!union) return null;
+    return {
+      left: union.x,
+      top: union.y,
+      right: union.x + union.w,
+      bottom: union.y + union.h,
+      width: union.w,
+      height: union.h,
+    };
+  }
+
   private getOrCreateItemNodes(itemId: string): ItemDomNodes | null {
     if (!this.itemsLayerEl) return null;
     const existing = this.itemNodes.get(itemId);
@@ -962,6 +1355,18 @@ class Point2AiOverlay {
     pin.addEventListener('click', (e) => {
       e.stopPropagation();
       this.focusItemForEdit(itemId);
+    });
+    pin.addEventListener('mouseenter', () => {
+      this.hoveredItemId = itemId;
+      this.renderItems();
+      this.renderMatchHighlights();
+    });
+    pin.addEventListener('mouseleave', () => {
+      if (this.hoveredItemId === itemId) {
+        this.hoveredItemId = null;
+        this.renderItems();
+        this.renderMatchHighlights();
+      }
     });
 
     this.itemsLayerEl.appendChild(box);
@@ -999,15 +1404,8 @@ class Point2AiOverlay {
       const nodes = this.getOrCreateItemNodes(item.id);
       if (!nodes) return;
 
-      if (!item.element.isConnected) {
-        nodes.visible = false;
-        nodes.box.style.display = 'none';
-        nodes.pin.style.display = 'none';
-        return;
-      }
-
-      const rect = item.element.getBoundingClientRect();
-      if (isRectOutsideViewport(rect, vw, vh)) {
+      const rect = this.getItemViewportRect(item);
+      if (!rect || isRectOutsideViewport(rect, vw, vh)) {
         nodes.visible = false;
         nodes.box.style.display = 'none';
         nodes.pin.style.display = 'none';
@@ -1015,9 +1413,14 @@ class Point2AiOverlay {
       }
 
       const isActive = item.id === this.activeItemId;
+      const isHovered = item.id === this.hoveredItemId;
       nodes.visible = true;
 
-      nodes.box.className = isActive ? 'p2a-item-box active' : 'p2a-item-box';
+      nodes.box.className = isActive
+        ? 'p2a-item-box active'
+        : isHovered
+          ? 'p2a-item-box hovered'
+          : 'p2a-item-box';
       nodes.box.style.display = 'block';
       nodes.box.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
       nodes.box.style.width = `${rect.width}px`;
@@ -1032,10 +1435,17 @@ class Point2AiOverlay {
         nodes.pinNumEl.textContent = label;
       }
       const trimmedNote = item.note.trim();
-      if (nodes.pinTipEl.textContent !== trimmedNote) {
-        nodes.pinTipEl.textContent = trimmedNote;
+      const tipText =
+        trimmedNote ||
+        (item.confirmed
+          ? item.elements.length > 1
+            ? `仅引用 · ${item.elements.length} 个组件`
+            : `仅引用 · ${item.target.selector}`
+          : '');
+      if (nodes.pinTipEl.textContent !== tipText) {
+        nodes.pinTipEl.textContent = tipText;
       }
-      nodes.pin.title = trimmedNote || item.target.selector;
+      nodes.pin.title = tipText || item.target.selector;
       nodes.pin.className = isActive ? 'p2a-pin active' : 'p2a-pin';
       nodes.pin.style.display = 'inline-flex';
       nodes.pin.style.setProperty('--p2a-x', `${pinPos.x}px`);
@@ -1044,21 +1454,32 @@ class Point2AiOverlay {
   }
 
   private positionPopover(): void {
-    if (!this.popoverEl || !this.activeItemId) return;
+    if (!this.popoverEl || !this.activeItemId || this.popoverManuallyMoved) return;
     const item = this.items.find((i) => i.id === this.activeItemId);
-    if (!item || !item.element.isConnected) return;
+    if (!item) return;
 
-    const rect = item.element.getBoundingClientRect();
+    const itemRect = this.getItemViewportRect(item);
+    if (!itemRect) return;
+    const scopeRect = this.getItemSelectionViewportRect(item);
+    const avoidRect = scopeRect
+      ? {
+          left: Math.min(itemRect.left, scopeRect.x),
+          top: Math.min(itemRect.top, scopeRect.y),
+          right: Math.max(itemRect.right, scopeRect.x + scopeRect.w),
+          bottom: Math.max(itemRect.bottom, scopeRect.y + scopeRect.h),
+        }
+      : itemRect;
+
     const nodes = this.itemNodes.get(item.id);
     const pinPos =
       nodes?.visible
         ? nodes.pinPos
-        : resolvePinPosition(rect, window.innerWidth, window.innerHeight, []);
+        : resolvePinPosition(itemRect, window.innerWidth, window.innerHeight, []);
 
-    const popW = this.popoverEl.offsetWidth || Math.min(320, window.innerWidth - 24);
+    const popW = this.popoverEl.offsetWidth || Math.min(348, window.innerWidth - 24);
     const popH = this.popoverEl.offsetHeight || 220;
     const pos = computePopoverPosition(
-      rect,
+      avoidRect,
       pinPos,
       popW,
       popH,
@@ -1074,14 +1495,15 @@ class Point2AiOverlay {
   private getEffectiveItems(): Array<{ item: AnnotatedItemDraft; note: string; index: number }> {
     const out: Array<{ item: AnnotatedItemDraft; note: string; index: number }> = [];
     this.items.forEach((item, idx) => {
-      const note =
-        this.activeItemId === item.id
-          ? this.popoverTextareaEl?.value.trim() || item.note.trim()
-          : item.confirmed
-            ? item.note.trim()
-            : '';
-      if (note) {
-        out.push({ item, note, index: idx + 1 });
+      if (this.activeItemId === item.id) {
+        const liveNote = this.popoverTextareaEl?.value.trim() ?? item.note.trim();
+        if (liveNote || item.confirmed) {
+          out.push({ item, note: liveNote, index: idx + 1 });
+        }
+        return;
+      }
+      if (item.confirmed) {
+        out.push({ item, note: item.note.trim(), index: idx + 1 });
       }
     });
     return out;
@@ -1104,7 +1526,9 @@ class Point2AiOverlay {
       },
       items: entries.map(({ item, note }) => ({
         note,
-        target: item.element.isConnected ? this.captureTarget(item.element) : item.target,
+        target: item.elements.some((el) => el.isConnected)
+          ? this.captureDraftTarget(item.elements, item.selectionRect)
+          : item.target,
       })),
     };
   }
@@ -1145,16 +1569,34 @@ class Point2AiOverlay {
 
       const noteEl = document.createElement('span');
       noteEl.className = 'p2a-list-note';
-      noteEl.textContent = item.note.trim() || '（待补充修改说明）';
+      noteEl.textContent =
+        item.note.trim() ||
+        (item.confirmed ? '（仅引用组件）' : '（待补充修改说明）');
 
       const metaEl = document.createElement('span');
       metaEl.className = 'p2a-list-meta';
-      metaEl.textContent = item.target.selector;
+      metaEl.textContent =
+        item.elements.length > 1
+          ? `已引用 ${item.elements.length} 个组件 · ${item.target.selector}`
+          : item.target.selector;
 
       copy.append(noteEl, metaEl);
       main.append(badge, copy);
       main.addEventListener('click', () => {
+        this.hoveredItemId = null;
         this.focusItemForEdit(item.id);
+      });
+      row.addEventListener('mouseenter', () => {
+        this.hoveredItemId = item.id;
+        this.renderItems();
+        this.renderMatchHighlights();
+      });
+      row.addEventListener('mouseleave', () => {
+        if (this.hoveredItemId === item.id) {
+          this.hoveredItemId = null;
+          this.renderItems();
+          this.renderMatchHighlights();
+        }
       });
 
       const delBtn = document.createElement('button');
@@ -1229,11 +1671,14 @@ class Point2AiOverlay {
 
         const noteEl = document.createElement('span');
         noteEl.className = 'p2a-preview-row-note';
-        noteEl.textContent = note;
+        noteEl.textContent = note || '（仅引用组件）';
 
         const metaEl = document.createElement('span');
         metaEl.className = 'p2a-preview-row-meta';
-        metaEl.textContent = `${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`;
+        metaEl.textContent =
+          item.elements.length > 1
+            ? `引用 ${item.elements.length} 个组件 · ${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`
+            : `${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`;
 
         body.append(noteEl, metaEl);
         row.append(badge, body);
@@ -1294,7 +1739,11 @@ class Point2AiOverlay {
     if (this.listToggleBtnEl) {
       this.listToggleBtnEl.classList.toggle('has-items', totalCount > 0);
       this.listToggleBtnEl.textContent =
-        totalCount > 0 ? `已标 ${totalCount} 条 ▾` : '点击页面元素开始批注';
+        totalCount > 0
+          ? `已标 ${totalCount} 条 ▾`
+          : this.toolMode === 'box'
+            ? '拖框选区域或点击元素'
+            : '点击页面元素开始批注';
       this.listToggleBtnEl.disabled = totalCount === 0;
     }
 
@@ -1319,11 +1768,16 @@ class Point2AiOverlay {
     if (this.clearBtnEl) {
       this.clearBtnEl.disabled = totalCount === 0 || this.submitting;
     }
+    if (this.hudClearBtnEl) {
+      this.hudClearBtnEl.hidden = totalCount === 0;
+      this.hudClearBtnEl.disabled = totalCount === 0 || this.submitting;
+    }
   }
 
   private renderAll(): void {
     this.renderHover();
     this.renderItems();
+    this.renderMatchHighlights();
     this.positionPopover();
     this.renderHud();
   }
@@ -1374,13 +1828,13 @@ class Point2AiOverlay {
   private async submitAll(): Promise<void> {
     if (this.submitting) return;
 
-    if (this.activeItemId && this.popoverTextareaEl?.value.trim()) {
+    if (this.activeItemId) {
       this.confirmActivePopover();
     }
 
-    const readyItems = this.items.filter((i) => i.confirmed && i.note.trim().length > 0);
+    const readyItems = this.items.filter((i) => i.confirmed);
     if (readyItems.length === 0) {
-      this.showSnackbar('请先点击页面元素并填写至少一条批注');
+      this.showSnackbar('请先框选区域或点击页面元素');
       return;
     }
 
@@ -1489,6 +1943,20 @@ class Point2AiOverlay {
   win.__POINT2AI_CONTENT_INITIALIZED__ = true;
 
   const overlay = new Point2AiOverlay();
+  let lastContextTarget: Element | null = null;
+  let lastContextAt = 0;
+
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      const target = event.target;
+      if (target instanceof Element && !overlay.isInsideOverlay(target)) {
+        lastContextTarget = target;
+        lastContextAt = Date.now();
+      }
+    },
+    true,
+  );
 
   chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
     const msg = rawMessage as ExtensionMessage | undefined;
@@ -1497,7 +1965,14 @@ class Point2AiOverlay {
     }
 
     if (msg.type === 'POINT2AI_TOGGLE') {
-      const active = overlay.toggle();
+      const active = overlay.toggle(msg.initialMode, msg.forceOpen);
+      const res: ToggleResponse = { ok: true, active };
+      sendResponse(res);
+      return false;
+    }
+
+    if (msg.type === 'POINT2AI_ANNOTATE_CONTEXT_TARGET') {
+      const active = overlay.annotateContextTarget(lastContextTarget, lastContextAt);
       const res: ToggleResponse = { ok: true, active };
       sendResponse(res);
       return false;

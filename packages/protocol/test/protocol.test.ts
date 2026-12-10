@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   PENDING_ASSET_PATH,
+  buildBatchSummary,
   clampRect,
   formatBatchListMarkdown,
   formatBatchMarkdown,
@@ -246,4 +247,72 @@ test('formatBatchMarkdown honors resolveHint override and null omission', () => 
   const custom = formatBatchMarkdown(batch, { resolveHint: 'CUSTOM_DONE_HOOK' });
   assert.match(custom, /CUSTOM_DONE_HOOK/);
   assert.doesNotMatch(custom, /point2ai resolve/);
+});
+
+test('web region selections and reference-only items validate and render cleanly', () => {
+  const res = validateSubmitRequest({
+    mode: 'web',
+    context: {
+      url: 'http://localhost:3000/toolbar',
+      title: 'Toolbar',
+      viewport: { width: 1280, height: 800, dpr: 2 },
+    },
+    items: [
+      {
+        note: '   ',
+        target: {
+          kind: 'web',
+          selector: 'button.primary',
+          breadcrumb: ['header', 'div.actions', 'button.primary'],
+          tagName: 'button',
+          rect: { x: 10, y: 20, w: 200, h: 40 },
+          selectionRect: { x: 4, y: 14, w: 212, h: 52 },
+          outerHtmlSnippet: '<button class="primary">Save</button>',
+          sourceLocation: { file: 'src/Toolbar.tsx', line: 15, componentName: 'ToolbarActions' },
+          references: [
+            {
+              selector: 'button.primary',
+              breadcrumb: ['div.actions', 'button.primary'],
+              tagName: 'button',
+              rect: { x: 10, y: 20, w: 92, h: 40 },
+              textPreview: 'Save',
+              outerHtmlSnippet: '<button class="primary">Save</button>',
+              sourceLocation: { file: 'src/Toolbar.tsx', line: 15, componentName: 'SaveButton' },
+            },
+            {
+              selector: 'button.secondary',
+              breadcrumb: ['div.actions', 'button.secondary'],
+              tagName: 'button',
+              rect: { x: 112, y: 20, w: 98, h: 40 },
+              textPreview: 'Cancel',
+              outerHtmlSnippet: '<button class="secondary">Cancel</button>',
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  assert.equal(res.ok, true);
+  if (!res.ok || res.data.mode !== 'web') return;
+
+  const draft = toDraftBatch({
+    mode: 'web',
+    context: res.data.context,
+    items: res.data.items,
+    attachScreenshot: false,
+  });
+  assert.equal(draft.items.length, 1);
+  assert.equal(draft.items[0]?.note, '');
+
+  const summary = buildBatchSummary(draft);
+  assert.deepEqual(summary.previewNotes, ['引用组件 ToolbarActions']);
+
+  const md = formatBatchMarkdown(draft, { draft: 'offline' });
+  assert.match(md, /\*\*组件引用（无附加修改说明）：\*\*/);
+  assert.doesNotMatch(md, /\*\*修改要求：\*\*/);
+  assert.match(md, /框选范围: x 4, y 14, 宽 212, 高 52/);
+  assert.match(md, /包含组件引用（共 2 个）/);
+  assert.match(md, /button\.primary/);
+  assert.match(md, /button\.secondary/);
 });

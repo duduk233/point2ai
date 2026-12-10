@@ -114,3 +114,38 @@ test('computePopoverPosition avoids covering #N pin on full-width elements', () 
   const overlapsY = pos.top < pinPos.y + 18 && pos.top + 220 > pinPos.y - 18;
   assert.equal(overlapsX && overlapsY, false);
 });
+
+test('computePopoverPosition places cleanly below wide top navbar, above wide bottom bar, and left of right-edge target', () => {
+  const topBarPos = computePopoverPosition(
+    { left: 10, top: 10, right: 1260, bottom: 56 },
+    { x: 16, y: 16 },
+    348,
+    240,
+    1280,
+    720,
+    86,
+  );
+  assert.equal(topBarPos.top >= 56 + 16, true);
+
+  const bottomBarPos = computePopoverPosition(
+    { left: 10, top: 560, right: 1260, bottom: 610 },
+    { x: 16, y: 560 },
+    348,
+    220,
+    1280,
+    720,
+    86,
+  );
+  assert.equal(bottomBarPos.top + 220 <= 560 - 16, true);
+
+  const rightEdgePos = computePopoverPosition(
+    { left: 1080, top: 120, right: 1250, bottom: 164 },
+    { x: 1080, y: 120 },
+    348,
+    220,
+    1280,
+    720,
+    86,
+  );
+  assert.equal(rightEdgePos.left + 348 <= 1080 - 16, true);
+});

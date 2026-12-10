@@ -17,6 +17,14 @@ declare namespace chrome {
 
     function sendMessage<TReq = unknown, TRes = unknown>(message: TReq): Promise<TRes>;
 
+    const onInstalled: {
+      addListener(callback: () => void): void;
+    };
+
+    const onStartup: {
+      addListener(callback: () => void): void;
+    };
+
     const onMessage: {
       addListener(
         callback: (
@@ -85,6 +93,26 @@ declare namespace chrome {
 
     const onCommand: {
       addListener(callback: (command: string, tab?: tabs.Tab) => void): void;
+    };
+  }
+
+  namespace contextMenus {
+    interface OnClickData {
+      menuItemId: string | number;
+    }
+
+    function removeAll(callback?: () => void): void;
+    function create(
+      createProperties: {
+        id: string;
+        title: string;
+        contexts?: string[];
+      },
+      callback?: () => void,
+    ): string | number;
+
+    const onClicked: {
+      addListener(callback: (info: OnClickData, tab?: tabs.Tab) => void): void;
     };
   }
 }

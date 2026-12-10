@@ -12,6 +12,26 @@ import {
 } from './messages.js';
 import { RESTRICTED_PAGE_GUIDANCE, formatToggleError, isRestrictedPageUrl } from './utils.js';
 
+const MENU_BOX_ANNOTATE_ID = 'point2ai-box-annotate';
+const MENU_ELEMENT_ANNOTATE_ID = 'point2ai-element-annotate';
+
+function registerContextMenus(): void {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create({
+      id: MENU_BOX_ANNOTATE_ID,
+      title: '框选 / 批注当前页面',
+      contexts: ['page', 'selection', 'link', 'image', 'editable', 'frame'],
+    });
+    chrome.contextMenus.create({
+      id: MENU_ELEMENT_ANNOTATE_ID,
+      title: '批注此元素',
+      contexts: ['page', 'selection', 'link', 'image', 'editable'],
+    });
+  });
+}
+
 async function getHubPort(): Promise<number> {
   try {
     const stored = await chrome.storage.local.get(STORAGE_KEYS.hubPort);
@@ -21,26 +41,26 @@ async function getHubPort(): Promise<number> {
   }
 }
 
-async function togglePickerInTab(tabId: number, tabUrl?: string): Promise<ToggleResponse> {
+async function sendTabMessageWithInject(
+  tabId: number,
+  tabUrl: string | undefined,
+  message: ExtensionMessage,
+): Promise<ToggleResponse> {
   if (isRestrictedPageUrl(tabUrl)) {
     return { ok: false, error: RESTRICTED_PAGE_GUIDANCE };
   }
 
   try {
-    const res = (await chrome.tabs.sendMessage(tabId, {
-      type: 'POINT2AI_TOGGLE',
-    })) as ToggleResponse | undefined;
+    const res = (await chrome.tabs.sendMessage(tabId, message)) as ToggleResponse | undefined;
     return res ?? { ok: true };
   } catch {
-    // Content script not yet injected in this tab; mount it on demand and toggle.
+    // Content script not yet injected in this tab; mount it on demand and resend.
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
         files: ['content.js'],
       });
-      const res = (await chrome.tabs.sendMessage(tabId, {
-        type: 'POINT2AI_TOGGLE',
-      })) as ToggleResponse | undefined;
+      const res = (await chrome.tabs.sendMessage(tabId, message)) as ToggleResponse | undefined;
       return res ?? { ok: true };
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Unable to inject picker into this page';
@@ -50,6 +70,10 @@ async function togglePickerInTab(tabId: number, tabUrl?: string): Promise<Toggle
       };
     }
   }
+}
+
+async function togglePickerInTab(tabId: number, tabUrl?: string): Promise<ToggleResponse> {
+  return sendTabMessageWithInject(tabId, tabUrl, { type: 'POINT2AI_TOGGLE' });
 }
 
 async function getActiveTab(): Promise<chrome.tabs.Tab | undefined> {
@@ -163,6 +187,31 @@ async function handleCheckHubHealth(portOverride?: number): Promise<HubHealthRes
     };
   }
 }
+
+chrome.runtime.onInstalled.addListener(() => {
+  registerContextMenus();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  registerContextMenus();
+});
+
+registerContextMenus();
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (typeof tab?.id !== 'number') return;
+  if (info.menuItemId === MENU_BOX_ANNOTATE_ID) {
+    void sendTabMessageWithInject(tab.id, tab.url, {
+      type: 'POINT2AI_TOGGLE',
+      initialMode: 'box',
+      forceOpen: true,
+    });
+  } else if (info.menuItemId === MENU_ELEMENT_ANNOTATE_ID) {
+    void sendTabMessageWithInject(tab.id, tab.url, {
+      type: 'POINT2AI_ANNOTATE_CONTEXT_TARGET',
+    });
+  }
+});
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== TOGGLE_COMMAND) return;

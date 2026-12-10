@@ -28,11 +28,11 @@ registerHooks({
 });
 
 const { createDshHandler, registerPoint2aiTools } = await import('../dist/index.js');
-const { apply: applySkill, SKILL_NAME } = await import('../dist/skill.js');
 const {
   appendBatchToDraft,
   buildLiveImagePreviewMarkdown,
   clearImageDraft,
+  deliverToDshSession,
   findDshImageLightbox,
   getImageDraft,
   isDshImageLightboxNode,
@@ -72,20 +72,6 @@ function makeMockRes() {
   };
 }
 
-test('dsh skill registers point2ai runtime skill', () => {
-  const registered = [];
-  applySkill({
-    skills: {
-      register(entry) {
-        registered.push(entry);
-      },
-    },
-  });
-  assert.equal(registered.length, 1);
-  assert.equal(registered[0].name, SKILL_NAME);
-  assert.match(registered[0].content, /point2ai_get_latest/);
-});
-
 test('dsh host tools and webServer API routes serve batches, clean PNG assets, and block traversal', async () => {
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'point2ai-dsh-test-'));
   try {
@@ -122,14 +108,6 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     const handler = createDshHandler({
       store,
       hubPort: 14299,
-      getHotkeyStatus: async () => ({
-        supported: true,
-        available: true,
-        running: true,
-        hotkey: 'Option+Shift+A',
-        symbol: '⌥⇧A',
-        pid: 12345,
-      }),
     });
 
     // GET /point2ai/api/status
@@ -140,8 +118,9 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     await handler(statusReq, statusMock.res);
     assert.equal(statusMock.status, 200);
     const statusJson = JSON.parse(statusMock.body.toString('utf8'));
-    assert.equal(statusJson.hotkey.running, true);
-    assert.equal(statusJson.hotkey.symbol, '⌥⇧A');
+    assert.equal(statusJson.ok, true);
+    assert.equal(statusJson.openCount, 1);
+    assert.equal(statusJson.totalCount, 1);
 
     // GET /point2ai/api/batches
     const listReq = Readable.from([]);
@@ -316,6 +295,149 @@ test('isDshImageLightboxNode and findDshImageLightbox ignore own dialogs and tin
       delete globalThis.HTMLElement;
     } else {
       globalThis.HTMLElement = prevHtmlElement;
+    }
+  }
+});
+
+test('deliverToDshSession writes into active session input and optionally returns to conversation', async () => {
+  let currentSession = 'sess-1';
+  let draftValue = '现有上下文：';
+  let submittedCount = 0;
+  const selectedPanels = [];
+
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ current: currentSession }) },
+      scope: (id) => (id === 'sess-1' ? { id } : undefined),
+    },
+    conversation: {
+      input: {
+        for: (actx) =>
+          actx && actx.id === 'sess-1'
+            ? {
+                state: { getSnapshot: () => ({ draft: draftValue }) },
+                setDraft: (next) => {
+                  draftValue = next;
+                },
+                submit: () => {
+                  submittedCount += 1;
+                },
+              }
+            : undefined,
+      },
+    },
+    layout: {
+      selectPanel: (panelId) => {
+        selectedPanels.push(panelId);
+      },
+    },
+  };
+
+  const okRes = deliverToDshSession(ctx, '## [point2ai]\n\n> 改大按钮', true, {
+    returnToConversation: true,
+  });
+  assert.deepEqual(okRes, { ok: true });
+  assert.equal(draftValue, '现有上下文：\n\n## [point2ai]\n\n> 改大按钮');
+  assert.deepEqual(selectedPanels, [null]);
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(submittedCount, 1);
+
+  currentSession = undefined;
+  assert.deepEqual(deliverToDshSession(ctx, '## [point2ai]', false), {
+    ok: false,
+    reason: 'no-session',
+  });
+
+  currentSession = 'sess-1';
+  ctx.conversation.input.for = () => {
+    throw new Error('session scope unavailable');
+  };
+  assert.deepEqual(deliverToDshSession(ctx, '## [point2ai]', false), {
+    ok: false,
+    reason: 'no-input',
+  });
+});
+
+test('dsh client bundle registers sidebar.panellist + main panel and leaves composer left empty', async () => {
+  const clientJsPath = new URL('../dist/client.js', import.meta.url);
+  const code = await fs.readFile(clientJsPath, 'utf8');
+  const prevWindow = globalThis.window;
+  let loadedModule = null;
+
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(mod) {
+        loadedModule = mod;
+      },
+    },
+  };
+
+  try {
+    new Function(code)();
+    assert.ok(loadedModule);
+    assert.equal(loadedModule.id, 'dsh-plugin-point2ai');
+
+    const plugin = loadedModule.factory((dep) => {
+      if (dep === 'react') {
+        return {
+          createElement: () => null,
+          useState: (v) => [v, () => {}],
+          useEffect: () => {},
+          useCallback: (fn) => fn,
+        };
+      }
+      if (dep === 'react-dom') {
+        return { createPortal: () => null };
+      }
+      throw new Error(`Unexpected require: ${dep}`);
+    });
+
+    assert.deepEqual(plugin.inject, ['slots', 'layout', 'sessions', 'conversation']);
+
+    const registeredSlots = [];
+    const effects = [];
+    plugin.apply({
+      effect(fn, label) {
+        effects.push({ fn, label });
+      },
+      slots: {
+        inject(slotName, factoryFn) {
+          factoryFn();
+          return slotName;
+        },
+        register(meta, component) {
+          registeredSlots.push({ meta, component });
+          return meta;
+        },
+      },
+      sessions: { list: { getSnapshot: () => ({ current: undefined }) }, scope: () => undefined },
+      conversation: { input: { for: () => undefined } },
+      layout: { selectPanel: () => {} },
+    });
+
+    assert.deepEqual(
+      registeredSlots.map((s) => ({
+        name: s.meta.name,
+        id: s.meta.id,
+        key: s.meta.key,
+        label: s.meta.label,
+      })),
+      [
+        { name: 'main', id: undefined, key: 'point2ai', label: undefined },
+        { name: 'sidebar.panellist', id: 'point2ai', key: undefined, label: '批注记录' },
+      ],
+    );
+    assert.equal(
+      registeredSlots.some((s) => s.meta.name === 'conversation.input.left'),
+      false,
+    );
+    assert.ok(effects.length >= 2);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
     }
   }
 });

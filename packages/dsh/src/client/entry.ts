@@ -1,18 +1,19 @@
+import canvasCss from '@point2ai/annotator/canvas.css';
 import { installLightboxEnhancer, openImageAnnotatorModal } from './lightbox-annotator';
-import { appendBatchToDraft, copyTextSafe, type LiveAnnotationDraftItem } from './lightbox-utils';
+import {
+  copyTextSafe,
+  deliverToDshSession,
+  type DshDeliverContext,
+  type LiveAnnotationDraftItem,
+} from './lightbox-utils';
 import stylesCss from './styles.css';
 
 const PLUGIN_ID = 'dsh-plugin-point2ai';
+const PANEL_ID = 'point2ai';
 const STYLE_ID = 'p2a-dsh-style';
 const API_BASE = '/point2ai/api';
 
-interface HotkeyStatusInfo {
-  supported: boolean;
-  available: boolean;
-  running: boolean;
-  hotkey: string;
-  symbol: string;
-}
+type BatchFilter = 'all' | 'open' | 'resolved';
 
 interface BatchSummaryCard {
   id: string;
@@ -61,24 +62,35 @@ interface ReactDomLike {
   createPortal: (children: unknown, container: Element) => unknown;
 }
 
-interface ComposerProps {
-  useInput?: <T>(selector: (state: { draft?: string } | undefined) => T) => T;
-  inputActions?: {
-    setDraft?: (text: string) => void;
-    submit?: () => void;
+interface DshPluginContext extends DshDeliverContext {
+  effect: (fn: () => void | (() => void), label?: string) => void;
+  slots: {
+    inject: (name: string, fn: () => unknown) => void;
+    register: (
+      meta: Record<string, unknown>,
+      component: unknown,
+    ) => unknown;
   };
+}
+
+interface MainPanelProps {
+  useSessions?: <T>(selector: (state: { current?: string } | undefined) => T) => T;
+}
+
+interface SidebarPanelIconProps {
+  size?: number;
+  active?: boolean;
 }
 
 let ReactRef: ReactLike;
 let ReactDomRef: ReactDomLike;
-let activeDeliverFn: ((markdown: string, sendNow: boolean) => boolean) | null = null;
 let activeRefreshFn: (() => void) | null = null;
 
 function ensureStyle(): void {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = stylesCss;
+  style.textContent = `${canvasCss}\n${stylesCss}`;
   document.head.appendChild(style);
 }
 
@@ -102,11 +114,11 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
-function TargetIcon() {
+function TargetIcon({ size = 16 }: { size?: number } = {}) {
   const h = ReactRef.createElement;
   return h(
     'svg',
-    { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
+    { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
     h('rect', {
       x: 3.5,
       y: 3.5,
@@ -126,230 +138,199 @@ function TargetIcon() {
   );
 }
 
+function SidebarPanelIcon(props: SidebarPanelIconProps) {
+  return ReactRef.createElement(TargetIcon, { size: props?.size ?? 16 });
+}
+
 function formatTimeShort(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function ComposerLauncher(props: ComposerProps) {
-  const h = ReactRef.createElement;
-  const { useState, useEffect, useCallback } = ReactRef;
-  const [open, setOpen] = useState(false);
-  const [batches, setBatches] = useState<BatchSummaryCard[]>([]);
-  const [openCount, setOpenCount] = useState(0);
-  const [hotkey, setHotkey] = useState<HotkeyStatusInfo | null>(null);
-  const [togglingHotkey, setTogglingHotkey] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [previewDoc, setPreviewDoc] = useState<{ title: string; markdown: string } | null>(null);
-  const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+function createHistoryPanel(ctx: DshPluginContext) {
+  return function HistoryPanel(props: MainPanelProps) {
+    const h = ReactRef.createElement;
+    const { useState, useEffect, useCallback } = ReactRef;
+    const [batches, setBatches] = useState<BatchSummaryCard[]>([]);
+    const [openCount, setOpenCount] = useState(0);
+    const [filter, setFilter] = useState<BatchFilter>('all');
+    const [loading, setLoading] = useState(false);
+    const [busyId, setBusyId] = useState<string | null>(null);
+    const [previewDoc, setPreviewDoc] = useState<{ title: string; markdown: string } | null>(null);
+    const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
-  const loadBatches = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [batchesRes, statusRes] = await Promise.all([
-        apiJson<{ ok: boolean; batches: BatchSummaryCard[]; openCount: number }>('/batches?limit=20'),
-        apiJson<{ ok: boolean; hotkey?: HotkeyStatusInfo }>('/status').catch(() => ({
-          ok: true,
-          hotkey: undefined,
-        })),
-      ]);
-      setBatches(batchesRes.batches ?? []);
-      setOpenCount(batchesRes.openCount ?? 0);
-      if (statusRes.hotkey) setHotkey(statusRes.hotkey);
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '读取 point2ai 批注记录失败',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const currentSessionId =
+      typeof props?.useSessions === 'function'
+        ? props.useSessions((s) => s?.current)
+        : ctx.sessions?.list?.getSnapshot?.()?.current;
 
-  const currentDraft =
-    typeof props.useInput === 'function' ? props.useInput((s) => s?.draft ?? '') : '';
-
-  const deliverToComposer = useCallback(
-    (markdown: string, sendNow: boolean): boolean => {
-      if (!props.inputActions?.setDraft) return false;
-      props.inputActions.setDraft(appendBatchToDraft(currentDraft, markdown));
-      if (sendNow && props.inputActions.submit) {
-        window.setTimeout(() => props.inputActions?.submit?.(), 0);
+    const loadBatches = useCallback(async () => {
+      setLoading(true);
+      try {
+        const batchesRes = await apiJson<{ ok: boolean; batches: BatchSummaryCard[]; openCount: number }>(
+          '/batches?limit=50',
+        );
+        setBatches(batchesRes.batches ?? []);
+        setOpenCount(batchesRes.openCount ?? 0);
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '读取 point2ai 批注记录失败',
+        });
+      } finally {
+        setLoading(false);
       }
-      return true;
-    },
-    [currentDraft, props.inputActions],
-  );
+    }, []);
 
-  useEffect(() => {
-    activeDeliverFn = deliverToComposer;
-    activeRefreshFn = () => {
+    const deliverMarkdown = useCallback(async (markdown: string, sendNow: boolean): Promise<boolean> => {
+      const result = deliverToDshSession(ctx, markdown, sendNow, { returnToConversation: true });
+      if (result.ok) {
+        setPreviewDoc(null);
+        return true;
+      }
+
+      const copied = await copyTextSafe(markdown);
+      setNotice({
+        kind: copied ? 'info' : 'error',
+        text: copied
+          ? '当前未打开会话，已自动复制提示词到剪贴板，打开会话后粘贴即可'
+          : '当前未打开会话且剪贴板写入受限，请点「预览 / 复制」手动复制',
+      });
+      return false;
+    }, []);
+
+    useEffect(() => {
+      activeRefreshFn = () => {
+        void loadBatches();
+      };
+      return () => {
+        activeRefreshFn = null;
+      };
+    }, [loadBatches]);
+
+    useEffect(() => {
       void loadBatches();
-    };
-    return () => {
-      if (activeDeliverFn === deliverToComposer) activeDeliverFn = null;
-      activeRefreshFn = null;
-    };
-  }, [deliverToComposer, loadBatches]);
+      const timer = window.setInterval(() => {
+        void loadBatches();
+      }, 10000);
+      return () => window.clearInterval(timer);
+    }, [loadBatches]);
 
-  useEffect(() => {
-    void loadBatches();
-    const timer = window.setInterval(() => {
-      if (!open) void loadBatches();
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [open, loadBatches]);
-
-  useEffect(() => {
-    if (!open) return;
-    void loadBatches();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (previewDoc) {
+    useEffect(() => {
+      if (!previewDoc) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
           setPreviewDoc(null);
-        } else {
-          setOpen(false);
         }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [previewDoc]);
+
+    const handlePreviewBatch = async (card: BatchSummaryCard) => {
+      setBusyId(card.id);
+      setNotice(null);
+      try {
+        const data = await apiJson<BatchDetailPayload>(`/batches/${encodeURIComponent(card.id)}`);
+        setPreviewDoc({
+          title: card.title || card.targetLabel || card.id,
+          markdown: data.markdown,
+        });
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '读取批注详情失败',
+        });
+      } finally {
+        setBusyId(null);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, previewDoc, loadBatches]);
 
-  const handleToggleHotkey = async () => {
-    setTogglingHotkey(true);
-    setNotice(null);
-    try {
-      const action = hotkey?.running ? 'stop' : 'start';
-      const res = await apiJson<{ ok: boolean; hotkey: HotkeyStatusInfo }>('/hotkey', {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      });
-      setHotkey(res.hotkey);
-      setNotice({
-        kind: 'info',
-        text: res.hotkey.running
-          ? `全局截屏热键已开启（${res.hotkey.symbol}）`
-          : '已暂停全局截屏热键',
-      });
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '热键操作失败',
-      });
-    } finally {
-      setTogglingHotkey(false);
-    }
-  };
+    const handleReEditImageBatch = async (card: BatchSummaryCard) => {
+      setBusyId(card.id);
+      setNotice(null);
+      try {
+        const data = await apiJson<BatchDetailPayload>(`/batches/${encodeURIComponent(card.id)}`);
+        const src = data.assets?.originalUrl || card.assets?.originalUrl;
+        if (!src) {
+          throw new Error('该批注没有关联的原图，无法重新框选');
+        }
+        const initialItems: LiveAnnotationDraftItem[] = data.batch.items
+          .filter((it) => it.target.kind === 'image' && it.target.px)
+          .map((it) => ({
+            id: it.id,
+            shape: it.target.shape === 'point' ? 'point' : 'box',
+            px: it.target.px!,
+            note: it.note,
+          }));
 
-  const handlePreviewBatch = async (card: BatchSummaryCard) => {
-    setBusyId(card.id);
-    setNotice(null);
-    try {
-      const data = await apiJson<BatchDetailPayload>(`/batches/${encodeURIComponent(card.id)}`);
-      setPreviewDoc({
-        title: card.title || card.targetLabel || card.id,
-        markdown: data.markdown,
-      });
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '读取批注详情失败',
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleReEditImageBatch = async (card: BatchSummaryCard) => {
-    setBusyId(card.id);
-    setNotice(null);
-    try {
-      const data = await apiJson<BatchDetailPayload>(`/batches/${encodeURIComponent(card.id)}`);
-      const src = data.assets?.originalUrl || card.assets?.originalUrl;
-      if (!src) {
-        throw new Error('该批注没有关联的原图，无法重新框选');
+        openImageAnnotatorModal({
+          src,
+          alt: card.title || 'image.png',
+          initialItems,
+          bridge: {
+            deliver: (markdown, sendNow) =>
+              deliverToDshSession(ctx, markdown, sendNow, { returnToConversation: true }).ok,
+            onBatchSubmitted: () => void loadBatches(),
+          },
+        });
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '无法打开图片编辑',
+        });
+      } finally {
+        setBusyId(null);
       }
-      const initialItems: LiveAnnotationDraftItem[] = data.batch.items
-        .filter((it) => it.target.kind === 'image' && it.target.px)
-        .map((it) => ({
-          id: it.id,
-          shape: it.target.shape === 'point' ? 'point' : 'box',
-          px: it.target.px!,
-          note: it.note,
-        }));
+    };
 
-      setOpen(false);
-      openImageAnnotatorModal({
-        src,
-        alt: card.title || 'image.png',
-        initialItems,
-        bridge: {
-          deliver: (markdown, sendNow) => deliverToComposer(markdown, sendNow),
-          onBatchSubmitted: () => void loadBatches(),
-        },
-      });
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '无法打开图片编辑',
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleDeliver = async (batchId: string, sendNow: boolean) => {
-    setBusyId(batchId);
-    setNotice(null);
-    try {
-      const data = await apiJson<{ ok: boolean; markdown: string }>(
-        `/batches/${encodeURIComponent(batchId)}`,
-      );
-      if (!props.inputActions?.setDraft) {
-        throw new Error('当前会话输入框不支持自动填充，请先复制提示词。');
+    const handleDeliver = async (batchId: string, sendNow: boolean) => {
+      setBusyId(batchId);
+      setNotice(null);
+      try {
+        const data = await apiJson<{ ok: boolean; markdown: string }>(
+          `/batches/${encodeURIComponent(batchId)}`,
+        );
+        await deliverMarkdown(data.markdown, sendNow);
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '填入批注失败',
+        });
+      } finally {
+        setBusyId(null);
       }
-      deliverToComposer(data.markdown, sendNow);
-      setOpen(false);
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '填入批注失败',
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+    };
 
-  const handleResolve = async (batchId: string) => {
-    setBusyId(batchId);
-    setNotice(null);
-    try {
-      await apiJson(`/batches/${encodeURIComponent(batchId)}/resolve`, {
-        method: 'POST',
-        body: JSON.stringify({ resolvedBy: 'deepseek-harness-ui' }),
-      });
-      await loadBatches();
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '标记失败',
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+    const handleResolve = async (batchId: string) => {
+      setBusyId(batchId);
+      setNotice(null);
+      try {
+        await apiJson(`/batches/${encodeURIComponent(batchId)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ resolvedBy: 'deepseek-harness-ui' }),
+        });
+        await loadBatches();
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '标记失败',
+        });
+      } finally {
+        setBusyId(null);
+      }
+    };
 
-  // Zero clutter: hide button completely from composer bar when there are no history batches yet
-  if (batches.length === 0 && !open) {
-    return null;
-  }
+    const resolvedCount = Math.max(0, batches.length - openCount);
+    const filteredBatches = batches.filter((b) => {
+      if (filter === 'open') return b.status === 'open';
+      if (filter === 'resolved') return b.status === 'resolved';
+      return true;
+    });
 
-  const previewModal =
-    open && previewDoc
+    const previewModal = previewDoc
       ? ReactDomRef.createPortal(
           h(
             'div',
@@ -373,7 +354,7 @@ function ComposerLauncher(props: ComposerProps) {
                   'div',
                   null,
                   h('h3', { className: 'p2a-dsh-title' }, `提示词预览 · ${previewDoc.title}`),
-                  h('div', { className: 'p2a-dsh-subtitle' }, '可直接复制或填入会话输入框'),
+                  h('div', { className: 'p2a-dsh-subtitle' }, '可直接复制或填入当前会话输入框'),
                 ),
                 h(
                   'button',
@@ -424,9 +405,7 @@ function ComposerLauncher(props: ComposerProps) {
                     type: 'button',
                     className: 'p2a-dsh-btn p2a-dsh-btn-primary',
                     onClick: () => {
-                      deliverToComposer(previewDoc.markdown, false);
-                      setPreviewDoc(null);
-                      setOpen(false);
+                      void deliverMarkdown(previewDoc.markdown, false);
                     },
                   },
                   '填入输入框',
@@ -438,89 +417,112 @@ function ComposerLauncher(props: ComposerProps) {
         )
       : null;
 
-  const modal = open
-    ? ReactDomRef.createPortal(
+    const filterTabs: Array<{ key: BatchFilter; label: string }> = [
+      { key: 'all', label: `全部 (${batches.length})` },
+      { key: 'open', label: `待处理 (${openCount})` },
+      { key: 'resolved', label: `已完成 (${resolvedCount})` },
+    ];
+
+    return h(
+      'div',
+      { className: 'p2a-panel p2a-dsh-theme' },
+      h(
+        'div',
+        { className: 'p2a-panel-header' },
         h(
           'div',
-          {
-            className: 'p2a-dsh-modal-mask p2a-dsh-theme',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': 'point2ai 批注记录',
-            onClick: () => setOpen(false),
-          },
+          { className: 'p2a-dsh-title-wrap' },
+          h(TargetIcon, { size: 20 }),
           h(
             'div',
-            {
-              className: 'p2a-dsh-card',
-              onClick: (e: MouseEvent) => e.stopPropagation(),
-            },
+            null,
+            h('h2', { className: 'p2a-dsh-title' }, 'point2ai · 批注记录'),
             h(
               'div',
-              { className: 'p2a-dsh-header' },
+              { className: 'p2a-dsh-subtitle' },
+              currentSessionId
+                ? `待处理 ${openCount} 批 · 点「填入输入框」自动回到当前会话`
+                : `待处理 ${openCount} 批 · 当前未选中会话，点「填入输入框」将自动复制提示词`,
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'p2a-dsh-header-actions' },
+          h(
+            'div',
+            { className: 'p2a-filter-group', role: 'tablist', 'aria-label': '批注状态筛选' },
+            filterTabs.map((tab) =>
               h(
-                'div',
-                { className: 'p2a-dsh-title-wrap' },
-                h(TargetIcon),
-                h(
-                  'div',
-                  null,
-                  h('h3', { className: 'p2a-dsh-title' }, 'point2ai · 批注记录'),
-                  h(
-                    'div',
-                    { className: 'p2a-dsh-subtitle' },
-                    `待处理 ${openCount} 批 · 可重新框选修改、预览提示词或回填输入框`,
-                  ),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'p2a-dsh-header-actions' },
-                hotkey?.supported && hotkey.available
-                  ? h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'p2a-dsh-btn',
-                        disabled: togglingHotkey,
-                        onClick: handleToggleHotkey,
-                      },
-                      hotkey.running ? `截屏热键 ${hotkey.symbol} ✓` : `开启热键 (${hotkey.symbol})`,
-                    )
-                  : null,
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'p2a-dsh-btn',
-                    disabled: loading,
-                    onClick: loadBatches,
-                  },
-                  loading ? '刷新中…' : '刷新',
-                ),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'p2a-dsh-btn p2a-dsh-close',
-                    'aria-label': '关闭',
-                    onClick: () => setOpen(false),
-                  },
-                  '✕',
-                ),
+                'button',
+                {
+                  key: tab.key,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': filter === tab.key,
+                  className: `p2a-filter-pill${filter === tab.key ? ' is-active' : ''}`,
+                  onClick: () => setFilter(tab.key),
+                },
+                tab.label,
               ),
             ),
-            notice
-              ? h(
-                  'div',
-                  { className: `p2a-dsh-banner ${notice.kind === 'error' ? 'is-error' : 'is-info'}` },
-                  notice.text,
-                )
-              : null,
-            h(
-              'div',
-              { className: 'p2a-dsh-body' },
-              batches.map((b) =>
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'p2a-dsh-btn',
+              disabled: loading,
+              onClick: loadBatches,
+            },
+            loading ? '刷新中…' : '刷新',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'p2a-dsh-btn p2a-dsh-btn-tonal',
+              onClick: () => ctx.layout?.selectPanel?.(null),
+            },
+            '返回会话',
+          ),
+        ),
+      ),
+      notice
+        ? h(
+            'div',
+            { className: `p2a-dsh-banner ${notice.kind === 'error' ? 'is-error' : 'is-info'}` },
+            notice.text,
+          )
+        : null,
+      h(
+        'div',
+        { className: 'p2a-panel-body' },
+        h(
+          'div',
+          { className: 'p2a-panel-content' },
+          filteredBatches.length === 0
+            ? h(
+                'div',
+                { className: 'p2a-dsh-empty' },
+                h(
+                  'h4',
+                  null,
+                  batches.length === 0
+                    ? '暂无 UI 批注记录'
+                    : filter === 'open'
+                      ? '没有待处理的批注'
+                      : '没有已完成的批注',
+                ),
+                h(
+                  'p',
+                  null,
+                  batches.length === 0
+                    ? '在会话中点开任意图片点击「框选批注」，或使用浏览器插件 / 桌面截屏热键即可在此统一查看与重编。'
+                    : '你可以切换到「全部」查看历史记录，或回到会话继续新的标注。',
+                ),
+              )
+            : filteredBatches.map((b) =>
                 h(
                   'div',
                   { key: b.id, className: 'p2a-dsh-batch' },
@@ -630,33 +632,11 @@ function ComposerLauncher(props: ComposerProps) {
                   ),
                 ),
               ),
-            ),
-          ),
         ),
-        document.body,
-      )
-    : null;
-
-  return h(
-    'span',
-    null,
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `p2a-dsh-launcher${open ? ' is-open' : ''}`,
-        title: '查看或修改之前的 UI 批注',
-        'aria-label': '批注记录',
-        'aria-expanded': open,
-        onClick: () => setOpen((prev) => !prev),
-      },
-      h(TargetIcon),
-      h('span', null, '批注记录'),
-      openCount > 0 ? h('span', { className: 'p2a-dsh-count' }, String(openCount)) : null,
-    ),
-    modal,
-    previewModal,
-  );
+      ),
+      previewModal,
+    );
+  };
 }
 
 export function factory(requireFn: (id: string) => unknown) {
@@ -664,32 +644,35 @@ export function factory(requireFn: (id: string) => unknown) {
   ReactDomRef = requireFn('react-dom') as ReactDomLike;
 
   return {
-    inject: ['slots'],
-    apply(ctx: {
-      effect: (fn: () => void | (() => void), label?: string) => void;
-      slots: {
-        inject: (name: string, fn: () => unknown) => void;
-        register: (
-          meta: { name: string; id: string; order: number },
-          component: unknown,
-        ) => unknown;
-      };
-    }) {
+    inject: ['slots', 'layout', 'sessions', 'conversation'],
+    apply(ctx: DshPluginContext) {
       ensureStyle();
       ctx.effect(() => removeStyle, 'point2ai: style cleanup');
       const disposeLightbox = installLightboxEnhancer({
-        deliver: (markdown, sendNow) => activeDeliverFn?.(markdown, sendNow) ?? false,
+        deliver: (markdown, sendNow) => deliverToDshSession(ctx, markdown, sendNow).ok,
         onBatchSubmitted: () => activeRefreshFn?.(),
       });
       ctx.effect(() => disposeLightbox, 'point2ai: lightbox annotator cleanup');
-      ctx.slots.inject('conversation.input.left', () =>
+
+      const HistoryPanel = createHistoryPanel(ctx);
+      ctx.slots.inject('main', () =>
         ctx.slots.register(
           {
-            name: 'conversation.input.left',
-            id: 'point2ai',
-            order: 55,
+            name: 'main',
+            key: PANEL_ID,
           },
-          ComposerLauncher,
+          HistoryPanel,
+        ),
+      );
+      ctx.slots.inject('sidebar.panellist', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.panellist',
+            id: PANEL_ID,
+            order: 50,
+            label: '批注记录',
+          },
+          SidebarPanelIcon,
         ),
       );
     },

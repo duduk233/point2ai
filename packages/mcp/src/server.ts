@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
-import { BatchStore } from '@point2ai/hub';
+import { BatchStore, createBatchToolService } from '@point2ai/hub';
 import {
-  formatBatchListMarkdown,
   formatBatchMarkdown,
   type AnnotationMode,
   type BatchStatus,
@@ -203,31 +202,32 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolCallResult> {
+  const service = createBatchToolService(store);
+
   switch (name) {
     case 'point2ai_get_latest': {
-      const mode = asMode(args.mode);
-      const onlyOpen = typeof args.onlyOpen === 'boolean' ? args.onlyOpen : false;
       const includeJson = typeof args.includeJson === 'boolean' ? args.includeJson : false;
-
-      const batch = await store.getLatest({ mode, onlyOpen });
-      if (!batch) {
+      const result = await service.getLatest({
+        mode: asMode(args.mode),
+        onlyOpen: typeof args.onlyOpen === 'boolean' ? args.onlyOpen : false,
+      });
+      if (!result.batch) {
         return {
           content: [{ type: 'text', text: '暂无匹配的批注记录。' }],
         };
       }
-      return makeBatchResult(batch, includeJson);
+      return makeBatchResult(result.batch, includeJson);
     }
 
     case 'point2ai_list_batches': {
-      const limit =
-        typeof args.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
-          ? Math.floor(args.limit)
-          : 20;
-      const status = asStatus(args.status);
-      const mode = asMode(args.mode);
-      const summaries = await store.listBatches({ limit, status, mode });
+      const result = await service.listBatches({
+        limit: typeof args.limit === 'number' ? args.limit : undefined,
+        status: asStatus(args.status),
+        mode: asMode(args.mode),
+        defaultLimit: 20,
+      });
       return {
-        content: [{ type: 'text', text: formatBatchListMarkdown(summaries) }],
+        content: [{ type: 'text', text: result.markdown }],
       };
     }
 
@@ -240,14 +240,14 @@ async function callTool(
         };
       }
       const includeJson = typeof args.includeJson === 'boolean' ? args.includeJson : false;
-      const batch = await store.getBatch(id);
-      if (!batch) {
+      const found = await service.getBatch(id);
+      if (!found) {
         return {
           isError: true,
           content: [{ type: 'text', text: `Batch not found: ${id}` }],
         };
       }
-      return makeBatchResult(batch, includeJson);
+      return makeBatchResult(found.batch, includeJson);
     }
 
     case 'point2ai_get_image': {
@@ -325,30 +325,22 @@ async function callTool(
     }
 
     case 'point2ai_resolve_batch': {
-      const id = typeof args.id === 'string' && args.id.trim().length > 0 ? args.id.trim() : undefined;
-      const resolvedBy =
-        typeof args.resolvedBy === 'string' && args.resolvedBy.trim().length > 0
-          ? args.resolvedBy.trim()
-          : undefined;
-      const updated = await store.resolveBatch(id, resolvedBy);
-      if (!updated) {
+      const id = typeof args.id === 'string' ? args.id : undefined;
+      const resolvedBy = typeof args.resolvedBy === 'string' ? args.resolvedBy : undefined;
+      const result = await service.resolveBatch({ id, resolvedBy });
+      if (!result.resolved) {
         return {
           isError: true,
           content: [
             {
               type: 'text',
-              text: id ? `Batch not found: ${id}` : 'No open batch found to resolve.',
+              text: id?.trim() ? result.message : 'No open batch found to resolve.',
             },
           ],
         };
       }
       return {
-        content: [
-          {
-            type: 'text',
-            text: `Resolved batch ${updated.id} (status: ${updated.status}, resolvedAt: ${updated.resolvedAt ?? updated.updatedAt}).`,
-          },
-        ],
+        content: [{ type: 'text', text: result.message }],
       };
     }
 

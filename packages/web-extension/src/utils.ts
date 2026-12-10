@@ -169,7 +169,7 @@ function rectsOverlap(
 }
 
 export function computePopoverPosition(
-  rect: Pick<ViewportRectLike, 'left' | 'top' | 'right'>,
+  rect: Pick<ViewportRectLike, 'left' | 'top' | 'right'> & { bottom?: number },
   pinPos: Point2D,
   popWidth: number,
   popHeight: number,
@@ -178,22 +178,48 @@ export function computePopoverPosition(
   hudReserveHeight: number,
 ): { left: number; top: number } {
   const margin = 12;
+  const gap = 16;
   const maxLeft = Math.max(margin, viewportWidth - popWidth - margin);
   const maxTop = Math.max(margin, viewportHeight - hudReserveHeight - popHeight);
+  const clampLeft = (x: number) => Math.max(margin, Math.min(maxLeft, x));
+  const clampTop = (y: number) => Math.max(margin, Math.min(maxTop, y));
 
-  let left = rect.right + margin;
-  if (left + popWidth > viewportWidth - margin) {
-    left = rect.left - popWidth - margin;
+  const tryRight = (): { left: number; top: number } | null =>
+    rect.right + gap + popWidth <= viewportWidth - margin
+      ? { left: rect.right + gap, top: clampTop(rect.top) }
+      : null;
+
+  const tryLeft = (): { left: number; top: number } | null =>
+    rect.left - gap - popWidth >= margin
+      ? { left: rect.left - gap - popWidth, top: clampTop(rect.top) }
+      : null;
+
+  const tryBelow = (): { left: number; top: number } | null =>
+    typeof rect.bottom === 'number' && rect.bottom + gap <= maxTop
+      ? { left: clampLeft(rect.left), top: rect.bottom + gap }
+      : null;
+
+  const tryAbove = (): { left: number; top: number } | null =>
+    rect.top - gap - popHeight >= margin
+      ? { left: clampLeft(rect.left), top: rect.top - gap - popHeight }
+      : null;
+
+  const isWide = rect.right - rect.left > viewportWidth * 0.5 && typeof rect.bottom === 'number';
+  const candidates = isWide
+    ? [tryBelow, tryAbove, tryRight, tryLeft]
+    : [tryRight, tryLeft, tryBelow, tryAbove];
+
+  for (const candidate of candidates) {
+    const pos = candidate();
+    if (pos) {
+      return pos;
+    }
   }
-  if (left < margin) {
-    left = Math.max(margin, Math.min(maxLeft, rect.left));
-  } else {
-    left = Math.min(maxLeft, left);
-  }
 
-  let top = Math.max(margin, Math.min(maxTop, rect.top));
+  // Fallback when target spans almost the entire viewport: place away from the #N pin
+  let left = clampLeft(viewportWidth - popWidth - margin);
+  let top = clampTop(rect.top);
 
-  // Avoid covering the #N pin (especially on full-width or edge-pinned elements)
   const pinRadius = 18;
   const overlapsPin = () =>
     rectsOverlap(
@@ -222,7 +248,7 @@ export function computePopoverPosition(
   }
 
   return {
-    left: Math.max(margin, Math.min(maxLeft, left)),
-    top: Math.max(margin, Math.min(maxTop, top)),
+    left: clampLeft(left),
+    top: clampTop(top),
   };
 }

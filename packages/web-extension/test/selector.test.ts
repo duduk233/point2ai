@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateSubmitRequest, type SubmitWebBatchRequest } from '@point2ai/protocol';
 import {
+  computeUnionRect,
+  normalizeDragRect,
+  selectRegionCandidates,
+} from '../src/region.js';
+import {
   buildBreadcrumb,
   renderWebBatchMarkdownFallback,
   renderWebBatchMarkdownPreview,
@@ -164,4 +169,60 @@ test('renderWebBatchMarkdownPreview generates structured prompt with optional sc
 
   const withoutShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: false });
   assert.doesNotMatch(withoutShot, /无标注页面截图/);
+});
+
+test('normalizeDragRect and computeUnionRect handle reverse drag and connected elements', () => {
+  assert.deepEqual(normalizeDragRect(300, 220, 120, 80), { x: 120, y: 80, w: 180, h: 140 });
+  assert.deepEqual(
+    computeUnionRect([
+      { x: 100, y: 50, w: 80, h: 32 },
+      { x: 196, y: 54, w: 90, h: 36 },
+    ]),
+    { x: 100, y: 50, w: 186, h: 40 },
+  );
+  assert.equal(computeUnionRect([]), undefined);
+});
+
+test('selectRegionCandidates locks tight single button over plain wrapper and extracts multi-siblings', () => {
+  const viewport = { width: 1280, height: 800 };
+
+  // Wrapper div around single semantic button + inner span -> tight drag picks <button>
+  const singleNodes = [
+    { id: 1, parentId: null, tagName: 'section', rect: { x: 0, y: 0, w: 1280, h: 780 }, semanticScore: 1 },
+    { id: 2, parentId: 1, tagName: 'div', rect: { x: 96, y: 96, w: 128, h: 44 }, semanticScore: 0 },
+    { id: 3, parentId: 2, tagName: 'button', rect: { x: 100, y: 100, w: 120, h: 36 }, semanticScore: 5 },
+    { id: 4, parentId: 3, tagName: 'span', rect: { x: 112, y: 108, w: 96, h: 20 }, semanticScore: 0 },
+  ];
+  assert.deepEqual(
+    selectRegionCandidates({ x: 92, y: 92, w: 136, h: 52 }, singleNodes, viewport),
+    [3],
+  );
+
+  // Drag covering two sibling buttons inside generic toolbar -> keeps both semantic buttons, drops generic container
+  const multiNodes = [
+    { id: 10, parentId: null, tagName: 'div', rect: { x: 40, y: 190, w: 280, h: 60 }, semanticScore: 0 },
+    { id: 11, parentId: 10, tagName: 'button', rect: { x: 50, y: 200, w: 100, h: 36 }, semanticScore: 5 },
+    { id: 12, parentId: 11, tagName: 'span', rect: { x: 60, y: 208, w: 80, h: 20 }, semanticScore: 0 },
+    { id: 13, parentId: 10, tagName: 'button', rect: { x: 170, y: 200, w: 100, h: 36 }, semanticScore: 5 },
+  ];
+  assert.deepEqual(
+    selectRegionCandidates({ x: 42, y: 192, w: 240, h: 52 }, multiNodes, viewport),
+    [11, 13],
+  );
+
+  // Header container with id covering 12 interactive controls -> selects all 12 controls (not capped at 8, not collapsed to header)
+  const navNodes = [
+    { id: 100, parentId: null, tagName: 'header', rect: { x: 0, y: 0, w: 1280, h: 52 }, semanticScore: 3 },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      id: 101 + idx,
+      parentId: 100,
+      tagName: 'button',
+      rect: { x: 16 + idx * 72, y: 10, w: 64, h: 32 },
+      semanticScore: 5,
+    })),
+  ];
+  assert.equal(
+    selectRegionCandidates({ x: 8, y: 4, w: 890, h: 44 }, navNodes, viewport).length,
+    12,
+  );
 });

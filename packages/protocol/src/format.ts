@@ -6,6 +6,7 @@ import type {
   BatchSummary,
   ImageSourceKind,
   ImageTarget,
+  WebElementReference,
   WebTarget,
 } from './types.js';
 
@@ -73,8 +74,8 @@ function formatAttributes(attrs: Record<string, string> | undefined): string {
   return entries.map(([k, v]) => `${k}="${v.replace(/"/g, '&quot;')}"`).join(' ');
 }
 
-function formatSourceLocation(target: WebTarget): string | undefined {
-  const loc = target.sourceLocation;
+function formatSourceLocation(ref: WebElementReference): string | undefined {
+  const loc = ref.sourceLocation;
   if (!loc) return undefined;
   const linePart = loc.line !== undefined ? `:${loc.line}` : '';
   const colPart = loc.line !== undefined && loc.column !== undefined ? `:${loc.column}` : '';
@@ -98,26 +99,56 @@ function formatAsset(
   return inlineCode(assetPath);
 }
 
+function renderWebReferenceDetails(
+  ref: WebElementReference,
+  indent = '',
+  includeBreadcrumb = true,
+  includeRect = true,
+): string[] {
+  const out: string[] = [];
+  const src = formatSourceLocation(ref);
+  if (src) out.push(`${indent}- 源码线索: ${src}`);
+  out.push(`${indent}- 选择器: ${inlineCode(ref.selector)}`);
+  if (includeBreadcrumb && ref.breadcrumb.length > 0) {
+    out.push(`${indent}- 祖先路径: ${inlineCode(ref.breadcrumb.join(' > '))}`);
+  }
+  const attrs = formatAttributes(ref.attributes);
+  if (attrs) out.push(`${indent}- 元素属性: ${inlineCode(attrs)}`);
+  if (ref.textPreview) out.push(`${indent}- 文本内容: ${inlineCode(ref.textPreview)}`);
+  const styleStr = formatStyles(ref.computedStyles);
+  if (styleStr) out.push(`${indent}- 关键样式（计算值）: ${inlineCode(styleStr)}`);
+  if (includeRect) {
+    out.push(
+      `${indent}- 视口位置: x ${ref.rect.x}, y ${ref.rect.y}, 宽 ${ref.rect.w}, 高 ${ref.rect.h}（CSS px）`,
+    );
+  }
+  if (ref.outerHtmlSnippet) {
+    out.push(`${indent}- 局部 DOM（已截断/精简）:`);
+    out.push('', ...codeBlock(ref.outerHtmlSnippet, 'html', `${indent}  `));
+  }
+  return out;
+}
+
 function renderWebItemLocator(t: WebTarget): string[] {
   const out: string[] = [];
-  const src = formatSourceLocation(t);
-  if (src) out.push(`- 源码线索: ${src}`);
-  out.push(`- 选择器: ${inlineCode(t.selector)}`);
-  if (t.breadcrumb.length > 0) {
-    out.push(`- 祖先路径: ${inlineCode(t.breadcrumb.join(' > '))}`);
+  if (t.selectionRect) {
+    const r = t.selectionRect;
+    out.push(`- 框选范围: x ${r.x}, y ${r.y}, 宽 ${r.w}, 高 ${r.h}（CSS px）`);
   }
-  const attrs = formatAttributes(t.attributes);
-  if (attrs) out.push(`- 元素属性: ${inlineCode(attrs)}`);
-  if (t.textPreview) out.push(`- 文本内容: ${inlineCode(t.textPreview)}`);
-  const styleStr = formatStyles(t.computedStyles);
-  if (styleStr) out.push(`- 关键样式（计算值）: ${inlineCode(styleStr)}`);
-  out.push(
-    `- 视口位置: x ${t.rect.x}, y ${t.rect.y}, 宽 ${t.rect.w}, 高 ${t.rect.h}（CSS px）`,
-  );
-  if (t.outerHtmlSnippet) {
-    out.push('- 局部 DOM（已截断/精简）:');
-    out.push('', ...codeBlock(t.outerHtmlSnippet, 'html', '  '));
+
+  if (t.references && t.references.length > 1) {
+    out.push(`- 包含组件引用（共 ${t.references.length} 个）:`);
+    t.references.forEach((ref, idx) => {
+      const comp = ref.sourceLocation?.componentName
+        ? `组件 ${inlineCode(ref.sourceLocation.componentName)} · `
+        : '';
+      out.push(`  ${idx + 1}. ${comp}${inlineCode(ref.selector)}`);
+      out.push(...renderWebReferenceDetails(ref, '     ', false, true));
+    });
+    return out;
   }
+
+  out.push(...renderWebReferenceDetails(t));
   return out;
 }
 
@@ -181,12 +212,18 @@ export function formatBatchMarkdown(
     lines.push('');
     lines.push(`## 批注 ${item.index}`);
     lines.push('');
-    lines.push('**修改要求：**');
-    lines.push('');
-    lines.push(...quoteBlock(item.note));
-    lines.push('');
-    lines.push(isWeb ? '**定位线索：**' : '**目标区域：**');
-    lines.push('');
+    const noteText = item.note.trim();
+    if (noteText.length > 0) {
+      lines.push('**修改要求：**');
+      lines.push('');
+      lines.push(...quoteBlock(noteText));
+      lines.push('');
+      lines.push(isWeb ? '**定位线索：**' : '**目标区域：**');
+      lines.push('');
+    } else {
+      lines.push('**组件引用（无附加修改说明）：**');
+      lines.push('');
+    }
     if (item.target.kind === 'web') {
       lines.push(...renderWebItemLocator(item.target));
     } else {

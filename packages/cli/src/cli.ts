@@ -9,6 +9,7 @@ import {
   BatchStore,
   copyToClipboard,
   createHubServer,
+  fetchHubHealth as checkHubHealth,
   resolveHubConfig,
 } from '@point2ai/hub';
 import { startMcpStdioServer } from '@point2ai/mcp';
@@ -240,25 +241,6 @@ async function removePidFileIfMatches(pidFile: string, expectedPid: number): Pro
   const current = await readPidFile(pidFile);
   if (current === expectedPid) {
     await fs.rm(pidFile, { force: true }).catch(() => undefined);
-  }
-}
-
-async function checkHubHealth(
-  port: number,
-): Promise<{ ok: boolean; port: number; homeDir: string; openCount: number } | null> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
-      signal: AbortSignal.timeout(1000),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as {
-      ok: boolean;
-      port: number;
-      homeDir: string;
-      openCount: number;
-    };
-  } catch {
-    return null;
   }
 }
 

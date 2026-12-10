@@ -9,7 +9,8 @@ export const STORAGE_KEYS = {
 export const TOGGLE_COMMAND = 'toggle-picker';
 
 export type ExtensionMessage =
-  | { type: 'POINT2AI_TOGGLE' }
+  | { type: 'POINT2AI_TOGGLE'; initialMode?: 'box' | 'element'; forceOpen?: boolean }
+  | { type: 'POINT2AI_ANNOTATE_CONTEXT_TARGET' }
   | { type: 'TOGGLE_PICKER_FROM_POPUP' }
   | { type: 'CAPTURE_CLEAN_SCREENSHOT' }
   | { type: 'SUBMIT_BATCH'; payload: SubmitWebBatchRequest }

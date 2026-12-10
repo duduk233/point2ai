@@ -2,5 +2,3 @@
     - id: point2ai
       name: dsh-plugin-point2ai
       config: {}
-    - id: point2ai-skill
-      name: dsh-plugin-point2ai/skill

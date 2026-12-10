@@ -1,4 +1,4 @@
-import type { RectPx } from '@point2ai/protocol';
+import type { RectPx } from './types.js';
 
 export interface Point2D {
   x: number;

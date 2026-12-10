@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -21,7 +21,12 @@ await esbuild.build({
   logLevel: 'info',
 });
 
+const [canvasCss, pageCss] = await Promise.all([
+  readFile(path.join(srcDir, 'canvas.css'), 'utf8'),
+  readFile(path.join(srcDir, 'styles.css'), 'utf8'),
+]);
+
 await Promise.all([
   copyFile(path.join(srcDir, 'index.html'), path.join(distDir, 'index.html')),
-  copyFile(path.join(srcDir, 'styles.css'), path.join(distDir, 'styles.css')),
+  writeFile(path.join(distDir, 'styles.css'), `${canvasCss}\n${pageCss}`, 'utf8'),
 ]);

@@ -1,23 +1,25 @@
-import { execFile, spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import {
   BatchStore,
   BatchValidationError,
+  HttpBodyError,
+  SAFE_ID_RE,
   copyToClipboard,
+  createBatchToolService,
   createHubServer,
+  isHubHealthy,
+  readJsonBody,
   resolveHubConfig,
+  sendJson,
+  serveBatchAssetFile,
   type HubServerInstance,
 } from '@point2ai/hub';
 import {
-  formatBatchListMarkdown,
   formatBatchMarkdown,
   type AnnotationBatch,
   type AnnotationMode,
@@ -25,14 +27,11 @@ import {
   type SubmitBatchRequest,
 } from '@point2ai/protocol';
 
-const execFileAsync = promisify(execFile);
-
 export const name = 'dsh-plugin-point2ai';
 export const inject = ['tools', 'webServer'];
 export const API_PREFIX = '/point2ai/api';
 
-const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
-const SAFE_FILE_RE = /^[a-zA-Z0-9._-]+$/;
+const MAX_SMALL_JSON_BYTES = 1024 * 1024;
 
 export interface BatchAssetPreview {
   originalUrl?: string;
@@ -50,60 +49,6 @@ export interface DshBatchCard {
   targetLabel: string;
   previewNotes: string[];
   assets: BatchAssetPreview;
-}
-
-function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
-  if (res.headersSent) return;
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify(body));
-}
-
-function sendPng(res: ServerResponse, buf: Buffer): void {
-  if (res.headersSent) return;
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'image/png');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(buf);
-}
-
-const MAX_DEFAULT_JSON_BYTES = 1024 * 1024;
-const MAX_BATCH_JSON_BYTES = 30 * 1024 * 1024;
-
-class BodyLimitError extends Error {
-  constructor(message: string) {
-    super(message);
-  }
-}
-
-async function readJsonBody(
-  req: IncomingMessage,
-  maxBytes = MAX_DEFAULT_JSON_BYTES,
-): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
-    total += buf.length;
-    if (total > maxBytes) {
-      throw new BodyLimitError(`Request body exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB`);
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Request body must be a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function isConfinedPath(rootDir: string, candidate: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(candidate);
-  return resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`);
 }
 
 function buildAssetPreview(batch: AnnotationBatch): BatchAssetPreview {
@@ -129,154 +74,15 @@ function buildAssetPreview(batch: AnnotationBatch): BatchAssetPreview {
   return { originalUrl, cropUrls };
 }
 
-async function isHubHealthy(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
-      signal: AbortSignal.timeout(600),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-export interface HotkeyStatusInfo {
-  supported: boolean;
-  available: boolean;
-  running: boolean;
-  hotkey: string;
-  symbol: string;
-  pid?: number;
-}
-
-function safeRealpath(targetPath: string): string {
-  try {
-    return realpathSync(targetPath);
-  } catch {
-    return path.resolve(targetPath);
-  }
-}
-
-function resolvePackagesRoot(): string {
+function resolveEmbeddedAnnotatorDistDir(): string | undefined {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, '../..'), // packages/dsh/dist -> packages/
-    path.resolve(here, '..'),
-  ];
-  for (const dir of candidates) {
-    if (existsSync(path.join(dir, 'cli', 'dist', 'index.js'))) {
-      return safeRealpath(dir);
-    }
-  }
-  return safeRealpath(candidates[0]!);
-}
-
-function resolveNodeBinaryPath(): string {
-  const candidates = [
-    process.env.POINT2AI_NODE_BIN,
-    path.basename(process.execPath).startsWith('node') ? process.execPath : undefined,
-    '/opt/homebrew/bin/node',
-    '/usr/local/bin/node',
-    '/usr/bin/node',
-  ];
-  for (const c of candidates) {
-    if (c && existsSync(c)) return c;
-  }
-  return 'node';
-}
-
-function findAppBrowserPath(): string | null {
-  if (process.platform !== 'darwin') return null;
-  const candidates = [
-    process.env.POINT2AI_APP_BROWSER,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ];
-  for (const c of candidates) {
-    if (c && existsSync(c)) return c;
-  }
-  return null;
-}
-
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function readHotkeyStatus(homeDir: string): Promise<HotkeyStatusInfo> {
-  const supported = process.platform === 'darwin';
-  const pkgsRoot = resolvePackagesRoot();
-  const binPath = path.join(pkgsRoot, 'macos-hotkey', 'dist', 'point2ai-hotkey');
-  const available = supported && existsSync(binPath);
-  const defaultHotkey = process.env.POINT2AI_HOTKEY || 'option+shift+a';
-  const defaultSymbol = defaultHotkey.toLowerCase() === 'option+shift+a' ? '⌥⇧A' : defaultHotkey;
-
-  if (!supported) {
-    return {
-      supported: false,
-      available: false,
-      running: false,
-      hotkey: defaultHotkey,
-      symbol: defaultSymbol,
-    };
-  }
-
-  const pidFile = path.join(homeDir, 'hotkey.pid');
-  try {
-    const raw = (await fs.readFile(pidFile, 'utf8')).trim();
-    const parsed = JSON.parse(raw) as { pid?: number; hotkey?: string; symbol?: string };
-    if (typeof parsed.pid === 'number' && isProcessAlive(parsed.pid)) {
-      return {
-        supported: true,
-        available,
-        running: true,
-        hotkey: parsed.hotkey || defaultHotkey,
-        symbol: parsed.symbol || defaultSymbol,
-        pid: parsed.pid,
-      };
-    }
-  } catch {
-    // not running
-  }
-
-  return {
-    supported: true,
-    available,
-    running: false,
-    hotkey: defaultHotkey,
-    symbol: defaultSymbol,
-  };
-}
-
-async function openUrlInBrowser(url: string, opts?: { appMode?: boolean }): Promise<void> {
-  if (process.platform === 'darwin') {
-    if (opts?.appMode) {
-      const browserBin = findAppBrowserPath();
-      if (browserBin) {
-        const child = spawn(browserBin, [`--app=${url}`, '--window-size=1200,800'], {
-          detached: true,
-          stdio: 'ignore',
-        });
-        child.unref();
-        return;
-      }
-    }
-    await execFileAsync('open', [url]);
-  } else if (process.platform === 'win32') {
-    await execFileAsync('cmd', ['/c', 'start', '', url]);
-  } else {
-    await execFileAsync('xdg-open', [url]);
-  }
+  const candidate = path.join(here, 'annotator');
+  return existsSync(path.join(candidate, 'index.html')) ? candidate : undefined;
 }
 
 export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
+  const service = createBatchToolService(store);
+
   ctx.tools.register(
     defineTool<{ mode?: AnnotationMode; onlyOpen?: boolean; includeJson?: boolean }, unknown>({
       name: 'point2ai_get_latest',
@@ -314,15 +120,13 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
       timeoutMs: 10_000,
       isConcurrencySafe: () => true,
       async execute(args) {
-        const batch = await store.getLatest({
-          mode: args.mode,
-          onlyOpen: args.onlyOpen === true,
-        });
-        if (!batch) {
-          return { ok: true, found: false, markdown: '暂无匹配的 point2ai 批注记录。' };
+        const result = await service.getLatest(args);
+        if (!result.batch) {
+          return { ok: true, found: false, markdown: result.markdown };
         }
-        const markdown = formatBatchMarkdown(batch);
-        return args.includeJson ? { ok: true, found: true, markdown, batch } : { ok: true, found: true, markdown };
+        return args.includeJson
+          ? { ok: true, found: true, markdown: result.markdown, batch: result.batch }
+          : { ok: true, found: true, markdown: result.markdown };
       },
     }),
   );
@@ -362,20 +166,15 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
       timeoutMs: 10_000,
       isConcurrencySafe: () => true,
       async execute(args) {
-        const limit =
-          typeof args.limit === 'number' && Number.isFinite(args.limit)
-            ? Math.max(1, Math.min(50, Math.round(args.limit)))
-            : 10;
-        const summaries = await store.listBatches({
-          limit,
-          status: args.status,
-          mode: args.mode,
+        const result = await service.listBatches({
+          ...args,
+          defaultLimit: 10,
         });
         return {
           ok: true,
-          count: summaries.length,
-          markdown: formatBatchListMarkdown(summaries),
-          batches: summaries,
+          count: result.count,
+          markdown: result.markdown,
+          batches: result.summaries,
         };
       },
     }),
@@ -411,12 +210,13 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
       timeoutMs: 10_000,
       isConcurrencySafe: () => true,
       async execute(args) {
-        const batch = await store.getBatch(args.id);
-        if (!batch) {
+        const found = await service.getBatch(args.id);
+        if (!found) {
           throw new Error(`Batch not found: ${args.id}`);
         }
-        const markdown = formatBatchMarkdown(batch);
-        return args.includeJson ? { ok: true, markdown, batch } : { ok: true, markdown };
+        return args.includeJson
+          ? { ok: true, markdown: found.markdown, batch: found.batch }
+          : { ok: true, markdown: found.markdown };
       },
     }),
   );
@@ -450,19 +250,19 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
       timeoutMs: 10_000,
       isConcurrencySafe: () => false,
       async execute(args) {
-        const updated = await store.resolveBatch(
-          args.id,
-          args.resolvedBy || 'deepseek-harness',
-        );
-        if (!updated) {
+        const result = await service.resolveBatch({
+          id: args.id,
+          resolvedBy: args.resolvedBy || 'deepseek-harness',
+        });
+        if (!result.batch) {
           return { ok: true, resolved: false, message: '当前没有可标记为已处理的批注批次。' };
         }
         return {
           ok: true,
           resolved: true,
-          id: updated.id,
-          status: updated.status,
-          message: `已将批注批次 ${updated.id} 标记为 resolved。`,
+          id: result.batch.id,
+          status: result.batch.status,
+          message: `已将批注批次 ${result.batch.id} 标记为 resolved。`,
         };
       },
     }),
@@ -473,56 +273,16 @@ export interface CreateDshHandlerOptions {
   store: BatchStore;
   hubPort: number;
   noClipboard?: boolean;
-  ensureHub?: () => Promise<string>;
-  openUrl?: (url: string, opts?: { appMode?: boolean }) => Promise<void>;
-  captureScreenPng?: () => Promise<Buffer | null>;
-  getHotkeyStatus?: () => Promise<HotkeyStatusInfo>;
-  controlHotkey?: (action: 'start' | 'stop') => Promise<HotkeyStatusInfo>;
-}
-
-async function defaultCaptureScreenPng(): Promise<Buffer | null> {
-  if (process.platform !== 'darwin') {
-    throw new Error('当前仅 macOS 支持内置交互截屏，请在打开的画布页面直接 Cmd/Ctrl+V 贴图或拖入图片。');
-  }
-  const tmpFile = path.join(
-    os.tmpdir(),
-    `point2ai-dsh-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
-  );
-  try {
-    await execFileAsync('/usr/sbin/screencapture', ['-i', '-x', tmpFile]);
-    const buf = await fs.readFile(tmpFile);
-    return buf.length > 0 ? buf : null;
-  } catch (err) {
-    const e = err as { code?: number | string };
-    // User pressed Esc in macOS screencapture -> file does not exist
-    try {
-      await fs.access(tmpFile);
-    } catch {
-      if (e.code === 1 || e.code === '1') return null;
-    }
-    throw err;
-  } finally {
-    await fs.rm(tmpFile, { force: true }).catch(() => undefined);
-  }
 }
 
 export function createDshHandler(options: CreateDshHandlerOptions) {
-  const {
-    store,
-    hubPort,
-    noClipboard = false,
-    ensureHub = async () => `http://127.0.0.1:${hubPort}`,
-    openUrl = openUrlInBrowser,
-    captureScreenPng = defaultCaptureScreenPng,
-    getHotkeyStatus = () => readHotkeyStatus(store.homeDir),
-    controlHotkey,
-  } = options;
+  const { store, hubPort, noClipboard = false } = options;
 
   return async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? 'GET';
     const rawUrl = req.url ?? '/';
     if (rawUrl.includes('..')) {
-      sendJson(res, 400, { ok: false, error: 'Invalid path' });
+      sendJson(res, 400, { ok: false, error: 'Invalid path' }, { noStore: true });
       return;
     }
 
@@ -534,40 +294,33 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
     try {
       // GET /point2ai/api/status
       if (method === 'GET' && relPath === '/status') {
-        const all = await store.listBatches({ limit: 50 });
+        const [all, hubOnline] = await Promise.all([
+          store.listBatches({ limit: 50 }),
+          isHubHealthy(hubPort),
+        ]);
         const openCount = all.filter((b) => b.status === 'open').length;
-        const [hubOnline, hotkey] = await Promise.all([isHubHealthy(hubPort), getHotkeyStatus()]);
-        sendJson(res, 200, {
-          ok: true,
-          hubPort,
-          hubOnline,
-          hubUrl: `http://127.0.0.1:${hubPort}`,
-          openCount,
-          totalCount: all.length,
-          hotkey,
-        });
-        return;
-      }
-
-      // POST /point2ai/api/hotkey
-      if (method === 'POST' && relPath === '/hotkey') {
-        const body = await readJsonBody(req);
-        const action = body.action === 'stop' ? 'stop' : 'start';
-        if (!controlHotkey) {
-          sendJson(res, 200, { ok: true, hotkey: await getHotkeyStatus() });
-          return;
-        }
-        const hotkey = await controlHotkey(action);
-        sendJson(res, 200, { ok: true, hotkey });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            hubPort,
+            hubOnline,
+            hubUrl: `http://127.0.0.1:${hubPort}`,
+            openCount,
+            totalCount: all.length,
+          },
+          { noStore: true },
+        );
         return;
       }
 
       // POST /point2ai/api/batches
       if (method === 'POST' && relPath === '/batches') {
-        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
-        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
+        const body = (await readJsonBody(req)) as SubmitBatchRequest;
+        const { batch, markdown } = await store.saveBatch(body);
         const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
-        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
+        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied }, { noStore: true });
         return;
       }
 
@@ -590,52 +343,21 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
           });
         }
         const openCount = (await store.listBatches({ limit: 50, status: 'open' })).length;
-        sendJson(res, 200, { ok: true, batches: cards, openCount });
-        return;
-      }
-
-      // POST /point2ai/api/batches
-      if (method === 'POST' && relPath === '/batches') {
-        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
-        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
-        const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
-        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
+        sendJson(res, 200, { ok: true, batches: cards, openCount }, { noStore: true });
         return;
       }
 
       // GET /point2ai/api/batches/:id/assets/(crops/)?:file
       const assetMatch = relPath.match(/^\/batches\/([^/]+)\/assets\/(?:(crops)\/)?([^/]+)$/);
       if (method === 'GET' && assetMatch) {
-        const batchId = decodeURIComponent(assetMatch[1] ?? '');
-        const subDir = assetMatch[2];
-        const fileName = decodeURIComponent(assetMatch[3] ?? '');
-        if (!SAFE_ID_RE.test(batchId) || !SAFE_FILE_RE.test(fileName) || fileName.includes('..')) {
-          sendJson(res, 400, { ok: false, error: 'Invalid asset path' });
-          return;
-        }
-        const batchAssetsDir = path.join(store.homeDir, 'assets', batchId);
-        const filePath = subDir
-          ? path.join(batchAssetsDir, subDir, fileName)
-          : path.join(batchAssetsDir, fileName);
-        if (!isConfinedPath(batchAssetsDir, filePath)) {
-          sendJson(res, 400, { ok: false, error: 'Asset path escapes batch directory' });
-          return;
-        }
-        try {
-          const buf = await fs.readFile(filePath);
-          sendPng(res, buf);
-        } catch {
-          sendJson(res, 404, { ok: false, error: 'Asset not found' });
-        }
-        return;
-      }
-
-      // POST /point2ai/api/batches
-      if (method === 'POST' && relPath === '/batches') {
-        const body = await readJsonBody(req, MAX_BATCH_JSON_BYTES);
-        const { batch, markdown } = await store.saveBatch(body as unknown as SubmitBatchRequest);
-        const clipboardCopied = await copyToClipboard(markdown, { disabled: noClipboard });
-        sendJson(res, 201, { ok: true, batch, markdown, clipboardCopied });
+        await serveBatchAssetFile(
+          res,
+          store.homeDir,
+          assetMatch[1] ?? '',
+          assetMatch[3] ?? '',
+          assetMatch[2] === 'crops',
+          { noStore: true },
+        );
         return;
       }
 
@@ -644,20 +366,25 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
       if (method === 'GET' && getBatchMatch?.[1]) {
         const id = decodeURIComponent(getBatchMatch[1]);
         if (!SAFE_ID_RE.test(id)) {
-          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' });
+          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' }, { noStore: true });
           return;
         }
         const batch = await store.getBatch(id);
         if (!batch) {
-          sendJson(res, 404, { ok: false, error: `Batch not found: ${id}` });
+          sendJson(res, 404, { ok: false, error: `Batch not found: ${id}` }, { noStore: true });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          batch,
-          markdown: formatBatchMarkdown(batch),
-          assets: buildAssetPreview(batch),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            batch,
+            markdown: formatBatchMarkdown(batch),
+            assets: buildAssetPreview(batch),
+          },
+          { noStore: true },
+        );
         return;
       }
 
@@ -666,61 +393,34 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
       if (method === 'POST' && resolveMatch?.[1]) {
         const id = decodeURIComponent(resolveMatch[1]);
         if (!SAFE_ID_RE.test(id)) {
-          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' });
+          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' }, { noStore: true });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = (await readJsonBody(req, {
+          maxBytes: MAX_SMALL_JSON_BYTES,
+          allowEmpty: true,
+        })) as Record<string, unknown>;
         const resolvedBy =
           typeof body.resolvedBy === 'string' && body.resolvedBy.trim()
             ? body.resolvedBy.trim()
             : 'deepseek-harness';
         const batch = await store.resolveBatch(id, resolvedBy);
         if (!batch) {
-          sendJson(res, 404, { ok: false, error: `Batch not found: ${id}` });
+          sendJson(res, 404, { ok: false, error: `Batch not found: ${id}` }, { noStore: true });
           return;
         }
-        sendJson(res, 200, { ok: true, batch });
+        sendJson(res, 200, { ok: true, batch }, { noStore: true });
         return;
       }
 
-      // POST /point2ai/api/capture
-      if (method === 'POST' && relPath === '/capture') {
-        const baseUrl = await ensureHub();
-        const png = await captureScreenPng();
-        if (!png) {
-          sendJson(res, 200, { ok: false, cancelled: true, error: '已取消截屏' });
-          return;
-        }
-        const staged = await store.stageImage(png, `capture-${Date.now()}.png`);
-        const url = `${baseUrl}/annotate?stage=${encodeURIComponent(staged.stageId)}&app=1`;
-        await openUrl(url, { appMode: true });
-        sendJson(res, 200, { ok: true, url, stageId: staged.stageId });
-        return;
-      }
-
-      // POST /point2ai/api/open
-      if (method === 'POST' && relPath === '/open') {
-        const body = await readJsonBody(req);
-        const baseUrl = await ensureHub();
-        const target = body.target === 'workbench' ? '/' : '/annotate';
-        const url = `${baseUrl}${target}`;
-        await openUrl(url);
-        sendJson(res, 200, { ok: true, url });
-        return;
-      }
-
-      sendJson(res, 404, { ok: false, error: `Not found: ${method} ${relPath}` });
+      sendJson(res, 404, { ok: false, error: `Not found: ${method} ${relPath}` }, { noStore: true });
     } catch (err) {
-      if (err instanceof BatchValidationError) {
-        sendJson(res, 400, { ok: false, error: err.message });
-        return;
-      }
-      if (err instanceof BodyLimitError) {
-        sendJson(res, 413, { ok: false, error: err.message });
+      if (err instanceof BatchValidationError || err instanceof HttpBodyError) {
+        sendJson(res, err.statusCode, { ok: false, error: err.message }, { noStore: true });
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      sendJson(res, 500, { ok: false, error: message });
+      sendJson(res, 500, { ok: false, error: message }, { noStore: true });
     }
   };
 }
@@ -734,71 +434,6 @@ export function apply(ctx: Context): void {
 
   let embeddedHub: HubServerInstance | null = null;
   let startingHub: Promise<string> | null = null;
-  let startedHotkeyPid: number | null = null;
-
-  const ensureHotkeyRunning = async (): Promise<HotkeyStatusInfo> => {
-    const current = await readHotkeyStatus(config.homeDir);
-    if (!current.supported || !current.available || current.running) {
-      return current;
-    }
-    const pkgsRoot = resolvePackagesRoot();
-    const binPath = path.join(pkgsRoot, 'macos-hotkey', 'dist', 'point2ai-hotkey');
-    const cliPath = path.join(pkgsRoot, 'cli', 'dist', 'index.js');
-    const pidFile = path.join(config.homeDir, 'hotkey.pid');
-    await fs.mkdir(config.homeDir, { recursive: true });
-
-    const child = spawn(
-      binPath,
-      [
-        '--hotkey',
-        current.hotkey,
-        '--node',
-        resolveNodeBinaryPath(),
-        '--cli',
-        cliPath,
-        '--port',
-        String(config.port),
-        '--pid-file',
-        pidFile,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        env: process.env,
-      },
-    );
-    child.unref();
-
-    const deadline = Date.now() + 2500;
-    while (Date.now() < deadline) {
-      const next = await readHotkeyStatus(config.homeDir);
-      if (next.running && next.pid) {
-        startedHotkeyPid = next.pid;
-        return next;
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return readHotkeyStatus(config.homeDir);
-  };
-
-  const stopHotkey = async (): Promise<HotkeyStatusInfo> => {
-    const current = await readHotkeyStatus(config.homeDir);
-    if (current.running && current.pid) {
-      try {
-        process.kill(current.pid, 'SIGTERM');
-      } catch {
-        // ignore
-      }
-      const deadline = Date.now() + 2000;
-      while (Date.now() < deadline && isProcessAlive(current.pid)) {
-        await new Promise((r) => setTimeout(r, 80));
-      }
-    }
-    if (startedHotkeyPid === current.pid) {
-      startedHotkeyPid = null;
-    }
-    return readHotkeyStatus(config.homeDir);
-  };
 
   const ensureHub = async (): Promise<string> => {
     const targetUrl = `http://127.0.0.1:${config.port}`;
@@ -817,6 +452,7 @@ export function apply(ctx: Context): void {
             maxBatches: config.maxBatches,
             noClipboard: config.noClipboard,
             store,
+            annotatorDistDir: resolveEmbeddedAnnotatorDistDir(),
           });
           const info = await hub.listen();
           embeddedHub = hub;
@@ -835,15 +471,9 @@ export function apply(ctx: Context): void {
     return startingHub;
   };
 
-  // Start local Hub & macOS global hotkey helper in background when DSH loads
   void ensureHub().catch((err) => {
     console.warn('[point2ai] failed to auto-start embedded hub:', err);
   });
-  if (process.platform === 'darwin' && process.env.POINT2AI_NO_HOTKEY !== '1') {
-    void ensureHotkeyRunning().catch((err) => {
-      console.warn('[point2ai] failed to auto-start global hotkey:', err);
-    });
-  }
 
   ctx.effect(() => {
     return () => {
@@ -851,16 +481,8 @@ export function apply(ctx: Context): void {
         void embeddedHub.close();
         embeddedHub = null;
       }
-      if (startedHotkeyPid && isProcessAlive(startedHotkeyPid)) {
-        try {
-          process.kill(startedHotkeyPid, 'SIGTERM');
-        } catch {
-          // ignore
-        }
-        startedHotkeyPid = null;
-      }
     };
-  }, 'point2ai: embedded hub and hotkey cleanup');
+  }, 'point2ai: embedded hub cleanup');
 
   registerPoint2aiTools(ctx, store);
 
@@ -868,8 +490,6 @@ export function apply(ctx: Context): void {
     store,
     hubPort: config.port,
     noClipboard: config.noClipboard,
-    ensureHub,
-    controlHotkey: async (action) => (action === 'stop' ? stopHotkey() : ensureHotkeyRunning()),
   });
 
   ctx.effect(

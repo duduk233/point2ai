@@ -4,14 +4,6 @@ declare module '@deepseek-ai/cordis' {
     tools: {
       register(tool: unknown): void;
     };
-    skills: {
-      register(skill: {
-        name: string;
-        description: string;
-        source: 'runtime' | string;
-        content: string;
-      }): void;
-    };
     webServer: {
       register(route: {
         kind: 'prefix';

@@ -24,8 +24,7 @@ export interface SourceLocation {
   framework?: string;
 }
 
-export interface WebTarget {
-  kind: 'web';
+export interface WebElementReference {
   selector: string;
   breadcrumb: string[];
   tagName: string;
@@ -35,6 +34,12 @@ export interface WebTarget {
   computedStyles?: Record<string, string>;
   outerHtmlSnippet: string;
   sourceLocation?: SourceLocation;
+}
+
+export interface WebTarget extends WebElementReference {
+  kind: 'web';
+  selectionRect?: RectPx;
+  references?: WebElementReference[];
 }
 
 export interface ImageTarget {

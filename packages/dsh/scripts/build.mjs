@@ -1,5 +1,6 @@
 import { build, context } from 'esbuild';
-import { readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cp, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,11 +41,6 @@ const configs = [
     outfile: 'dist/index.js',
   },
   {
-    ...commonHost,
-    entryPoints: ['src/host/skill.ts'],
-    outfile: 'dist/skill.js',
-  },
-  {
     absWorkingDir: root,
     entryPoints: ['src/client/entry.ts'],
     outfile: 'dist/client.js',
@@ -58,13 +54,23 @@ const configs = [
   },
 ];
 
+async function copyEmbeddedAnnotator() {
+  const srcDir = join(root, '..', 'annotator', 'dist');
+  const destDir = join(root, 'dist', 'annotator');
+  if (!existsSync(join(srcDir, 'index.html'))) return;
+  await rm(destDir, { recursive: true, force: true });
+  await cp(srcDir, destDir, { recursive: true });
+}
+
 if (watch) {
   await rm(join(root, 'dist'), { recursive: true, force: true });
+  await copyEmbeddedAnnotator();
   const contexts = await Promise.all(configs.map((c) => context(c)));
   await Promise.all(contexts.map((c) => c.watch()));
   console.log('watching packages/dsh/src -> dist/');
 } else {
   await rm(join(root, 'dist'), { recursive: true, force: true });
   await Promise.all(configs.map((c) => build(c)));
-  console.log('built dist/index.js, dist/skill.js, dist/client.js');
+  await copyEmbeddedAnnotator();
+  console.log('built dist/index.js, dist/client.js');
 }

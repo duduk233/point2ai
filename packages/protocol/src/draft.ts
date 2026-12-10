@@ -42,15 +42,13 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
   const now = new Date().toISOString();
 
   if (input.mode === 'web') {
-    const items = input.items
-      .filter((it) => it.note.trim().length > 0)
-      .map((it, idx) => ({
-        id: it.id || `item_${idx + 1}`,
-        index: idx + 1,
-        note: it.note.trim(),
-        target: it.target,
-        createdAt: now,
-      }));
+    const items = input.items.map((it, idx) => ({
+      id: it.id || `item_${idx + 1}`,
+      index: idx + 1,
+      note: it.note.trim(),
+      target: it.target,
+      createdAt: now,
+    }));
 
     return {
       id: '',

@@ -1,4 +1,11 @@
-import { formatBatchMarkdown, toDraftBatch, type RectPx } from '@point2ai/protocol';
+import {
+  buildLiveImagePreviewMarkdown,
+  copyTextToClipboard,
+  type ImageAnnotationDraft,
+} from '@point2ai/annotator';
+
+export { buildLiveImagePreviewMarkdown, copyTextToClipboard as copyTextSafe };
+export type LiveAnnotationDraftItem = ImageAnnotationDraft;
 
 export interface LightboxImageInfo {
   dialog: HTMLElement;
@@ -6,13 +13,6 @@ export interface LightboxImageInfo {
   src: string;
   alt: string;
   closeBtn: HTMLButtonElement | null;
-}
-
-export interface LiveAnnotationDraftItem {
-  id: string;
-  shape: 'box' | 'point';
-  px: RectPx;
-  note: string;
 }
 
 const imageDraftCache = new Map<string, LiveAnnotationDraftItem[]>();
@@ -49,68 +49,30 @@ export function clearImageDraft(key: string): void {
   if (key) imageDraftCache.delete(key);
 }
 
-/**
- * Copy text to clipboard with textarea execCommand fallback for Electron / non-HTTPS localhost contexts.
- */
-export async function copyTextSafe(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below
-    }
-  }
-
-  if (typeof document === 'undefined' || !document.body) {
-    return false;
-  }
-
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
+export interface DshSessionInputLike {
+  state?: { getSnapshot?: () => { draft?: string } | undefined };
+  setDraft(text: string): void;
+  submit?: () => void;
 }
 
-export function buildLiveImagePreviewMarkdown(
-  meta: {
-    sourceLabel?: string;
-    width: number;
-    height: number;
-    originalImagePath?: string;
-    batchId?: string;
-  },
-  items: readonly LiveAnnotationDraftItem[],
-): string {
-  const validItems = items.filter((it) => it.note.trim().length > 0);
-  if (validItems.length === 0) {
-    return '';
-  }
-
-  const batch = toDraftBatch({
-    mode: 'image',
-    context: {
-      source: 'file',
-      sourceLabel: meta.sourceLabel || 'image.png',
-      width: meta.width,
-      height: meta.height,
-    },
-    items: validItems,
-  });
-
-  return formatBatchMarkdown(batch, { draft: 'preview' });
+export interface DshDeliverContext {
+  sessions?: {
+    list?: { getSnapshot?: () => { current?: string } | undefined };
+    scope?: (id: string) => unknown;
+  };
+  conversation?: {
+    input?: {
+      for?: (actx: unknown) => DshSessionInputLike | undefined;
+    };
+  };
+  layout?: {
+    selectPanel?: (panelId: string | null) => void;
+  };
 }
+
+export type DshDeliverResult =
+  | { ok: true }
+  | { ok: false; reason: 'no-session' | 'no-input' };
 
 export function appendBatchToDraft(existingDraft: string, markdown: string): string {
   const cleanMd = markdown.trim();
@@ -120,12 +82,51 @@ export function appendBatchToDraft(existingDraft: string, markdown: string): str
   return `${trimmedDraft}\n\n${cleanMd}`;
 }
 
+/**
+ * Write a formatted batch into the active DSH session's composer draft and optionally return to the conversation panel.
+ */
+export function deliverToDshSession(
+  ctx: DshDeliverContext,
+  markdown: string,
+  sendNow: boolean,
+  options?: { returnToConversation?: boolean },
+): DshDeliverResult {
+  const sessionId = ctx.sessions?.list?.getSnapshot?.()?.current;
+  if (!sessionId) {
+    return { ok: false, reason: 'no-session' };
+  }
+
+  const actx = ctx.sessions?.scope?.(sessionId);
+  if (!actx) {
+    return { ok: false, reason: 'no-session' };
+  }
+
+  try {
+    const input = ctx.conversation?.input?.for?.(actx);
+    if (!input || typeof input.setDraft !== 'function') {
+      return { ok: false, reason: 'no-input' };
+    }
+    const existing = input.state?.getSnapshot?.()?.draft ?? '';
+    input.setDraft(appendBatchToDraft(existing, markdown));
+    if (options?.returnToConversation) {
+      ctx.layout?.selectPanel?.(null);
+    }
+    if (sendNow && typeof input.submit === 'function') {
+      setTimeout(() => input.submit?.(), 0);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'no-input' };
+  }
+}
+
 export function isDshImageLightboxNode(node: unknown): node is HTMLElement {
   if (typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) {
     return false;
   }
   if (
     node.classList.contains('p2a-dsh-modal-mask') ||
+    node.classList.contains('p2a-lb-preview-card') ||
     node.hasAttribute('data-p2a-lightbox-root') ||
     node.hasAttribute('data-p2a-lightbox-trigger')
   ) {

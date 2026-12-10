@@ -3,7 +3,7 @@
   "name": "point2ai — UI Annotator",
   "version": "0.1.0",
   "description": "In-place UI annotation tool for AI coding assistants",
-  "permissions": ["activeTab", "scripting", "storage", "clipboardWrite"],
+  "permissions": ["activeTab", "scripting", "storage", "clipboardWrite", "contextMenus"],
   "host_permissions": ["http://127.0.0.1/*"],
   "commands": {
     "toggle-picker": {

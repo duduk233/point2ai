@@ -2,16 +2,31 @@
   "name": "point2ai",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "author": "LiuL (https://github.com/duduk233)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duduk233/point2ai.git"
+  },
   "type": "module",
   "description": "Cross-stack in-place UI annotation tool for AI coding assistants",
   "workspaces": [
-    "packages/*"
+    "packages/protocol",
+    "packages/hub",
+    "packages/mcp",
+    "packages/annotator",
+    "packages/web-extension",
+    "packages/macos-hotkey",
+    "packages/cli",
+    "packages/dsh"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo"
+    "verify": "node scripts/verify.mjs",
+    "check": "npm run build && npm run typecheck && npm test && npm run verify",
+    "clean": "rm -rf packages/*/dist packages/*/dist-test packages/*/*.tsbuildinfo"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

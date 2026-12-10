@@ -3,7 +3,9 @@ import type {
   BatchSummary,
   RectNorm,
   RectPx,
+  SourceLocation,
   SubmitBatchRequest,
+  WebElementReference,
 } from './types.js';
 
 export interface ValidationSuccess {
@@ -89,6 +91,72 @@ function sanitizeStringRecord(value: unknown, maxEntries = 24): Record<string, s
   return count > 0 ? out : undefined;
 }
 
+function sanitizeSourceLocation(raw: unknown): SourceLocation | undefined {
+  if (!isRecord(raw) || typeof raw.file !== 'string') return undefined;
+  const file = sanitizeString(raw.file, 512);
+  if (!file) return undefined;
+  return {
+    file,
+    line: typeof raw.line === 'number' && raw.line > 0 ? Math.round(raw.line) : undefined,
+    column:
+      typeof raw.column === 'number' && raw.column > 0 ? Math.round(raw.column) : undefined,
+    componentName:
+      typeof raw.componentName === 'string'
+        ? sanitizeString(raw.componentName, 120)
+        : undefined,
+    framework:
+      typeof raw.framework === 'string' ? sanitizeString(raw.framework, 40) : undefined,
+  };
+}
+
+function roundRect(rect: RectPx): RectPx {
+  return {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    w: Math.round(rect.w),
+    h: Math.round(rect.h),
+  };
+}
+
+function sanitizeWebElementReference(
+  raw: unknown,
+): { ok: true; data: WebElementReference } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'must be an object' };
+  }
+  const selector = sanitizeString(raw.selector, 512);
+  const tagName = sanitizeString(raw.tagName, 32).toLowerCase();
+  if (!selector || !tagName) {
+    return { ok: false, error: 'requires selector and tagName' };
+  }
+  if (!isFiniteRect(raw.rect, true)) {
+    return { ok: false, error: 'rect is invalid' };
+  }
+
+  const breadcrumb = Array.isArray(raw.breadcrumb)
+    ? raw.breadcrumb
+        .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+        .slice(-6)
+        .map((b) => sanitizeString(b, 80))
+    : [];
+
+  return {
+    ok: true,
+    data: {
+      selector,
+      breadcrumb,
+      tagName,
+      rect: roundRect(raw.rect),
+      textPreview:
+        typeof raw.textPreview === 'string' ? sanitizeString(raw.textPreview, 160) : undefined,
+      attributes: sanitizeStringRecord(raw.attributes, 16),
+      computedStyles: sanitizeStringRecord(raw.computedStyles, 24),
+      outerHtmlSnippet: sanitizeString(raw.outerHtmlSnippet ?? '', 1400),
+      sourceLocation: sanitizeSourceLocation(raw.sourceLocation),
+    },
+  };
+}
+
 export function validateSubmitRequest(payload: unknown): ValidationResult {
   if (!isRecord(payload)) {
     return { ok: false, error: 'Request body must be a JSON object' };
@@ -127,52 +195,39 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (!isRecord(item)) return { ok: false, error: `items[${i}] must be an object` };
-      const note = sanitizeString(item.note, 4000);
-      if (!note) return { ok: false, error: `items[${i}].note is required` };
+      const note = sanitizeString(item.note ?? '', 4000);
 
       const target = item.target;
       if (!isRecord(target) || target.kind !== 'web') {
         return { ok: false, error: `items[${i}].target must have kind="web"` };
       }
-      const selector = sanitizeString(target.selector, 512);
-      const tagName = sanitizeString(target.tagName, 32).toLowerCase();
-      if (!selector || !tagName) {
-        return { ok: false, error: `items[${i}].target requires selector and tagName` };
-      }
-      if (!isFiniteRect(target.rect, true)) {
-        return { ok: false, error: `items[${i}].target.rect is invalid` };
+
+      const refResult = sanitizeWebElementReference(target);
+      if (!refResult.ok) {
+        return {
+          ok: false,
+          error:
+            refResult.error === 'rect is invalid'
+              ? `items[${i}].target.rect is invalid`
+              : `items[${i}].target ${refResult.error}`,
+        };
       }
 
-      const breadcrumb = Array.isArray(target.breadcrumb)
-        ? target.breadcrumb
-            .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
-            .slice(-6)
-            .map((b) => sanitizeString(b, 80))
-        : [];
+      const selectionRect = isFiniteRect(target.selectionRect, false)
+        ? roundRect(target.selectionRect)
+        : undefined;
 
-      let sourceLocation = undefined;
-      if (isRecord(target.sourceLocation) && typeof target.sourceLocation.file === 'string') {
-        const file = sanitizeString(target.sourceLocation.file, 512);
-        if (file) {
-          sourceLocation = {
-            file,
-            line:
-              typeof target.sourceLocation.line === 'number' && target.sourceLocation.line > 0
-                ? Math.round(target.sourceLocation.line)
-                : undefined,
-            column:
-              typeof target.sourceLocation.column === 'number' && target.sourceLocation.column > 0
-                ? Math.round(target.sourceLocation.column)
-                : undefined,
-            componentName:
-              typeof target.sourceLocation.componentName === 'string'
-                ? sanitizeString(target.sourceLocation.componentName, 120)
-                : undefined,
-            framework:
-              typeof target.sourceLocation.framework === 'string'
-                ? sanitizeString(target.sourceLocation.framework, 40)
-                : undefined,
-          };
+      let references: WebElementReference[] | undefined;
+      if (Array.isArray(target.references)) {
+        const sanitizedRefs: WebElementReference[] = [];
+        for (const rawRef of target.references.slice(0, 32)) {
+          const parsed = sanitizeWebElementReference(rawRef);
+          if (parsed.ok) {
+            sanitizedRefs.push(parsed.data);
+          }
+        }
+        if (sanitizedRefs.length > 0) {
+          references = sanitizedRefs;
         }
       }
 
@@ -180,23 +235,9 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
         note,
         target: {
           kind: 'web' as const,
-          selector,
-          breadcrumb,
-          tagName,
-          rect: {
-            x: Math.round(target.rect.x),
-            y: Math.round(target.rect.y),
-            w: Math.round(target.rect.w),
-            h: Math.round(target.rect.h),
-          },
-          textPreview:
-            typeof target.textPreview === 'string'
-              ? sanitizeString(target.textPreview, 160)
-              : undefined,
-          attributes: sanitizeStringRecord(target.attributes, 16),
-          computedStyles: sanitizeStringRecord(target.computedStyles, 24),
-          outerHtmlSnippet: sanitizeString(target.outerHtmlSnippet ?? '', 1400),
-          sourceLocation,
+          ...refResult.data,
+          ...(selectionRect ? { selectionRect } : {}),
+          ...(references ? { references } : {}),
         },
       });
     }
@@ -312,9 +353,15 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
 }
 
 export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
-  const previewNotes = batch.items.slice(0, 3).map((item) => sanitizeString(item.note, 80));
-
   if (batch.mode === 'web') {
+    const previewNotes = batch.items.slice(0, 3).map((item) => {
+      const note = sanitizeString(item.note, 80);
+      if (note) return note;
+      const comp = item.target.sourceLocation?.componentName;
+      return comp
+        ? sanitizeString(`引用组件 ${comp}`, 80)
+        : sanitizeString(`引用 ${item.target.selector}`, 80);
+    });
     const ctx = batch.context;
     return {
       id: batch.id,
@@ -329,6 +376,7 @@ export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
     };
   }
 
+  const previewNotes = batch.items.slice(0, 3).map((item) => sanitizeString(item.note, 80));
   const ctx = batch.context;
   return {
     id: batch.id,

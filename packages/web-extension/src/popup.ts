@@ -13,6 +13,7 @@ import {
   formatToggleError,
   isMacOs,
 } from './utils.js';
+import { copyTextToClipboard } from './page-bridge.js';
 
 const START_DAEMON_COMMAND = 'point2ai start --daemon';
 
@@ -96,31 +97,6 @@ async function loadShortcutLabel(): Promise<void> {
     : '开启页面拾取';
 }
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 async function getActiveTabUrl(): Promise<string | undefined> {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -189,7 +165,7 @@ openAnnotatorBtn.addEventListener('click', async () => {
 
 copyCmdBtn.addEventListener('click', async () => {
   setNotice('');
-  const copied = await copyText(START_DAEMON_COMMAND);
+  const copied = await copyTextToClipboard(START_DAEMON_COMMAND);
   if (copied) {
     copyCmdBtn.textContent = '已复制';
     setNotice('已复制启动命令到剪贴板', 'info');

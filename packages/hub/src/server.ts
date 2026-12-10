@@ -13,11 +13,14 @@ import {
 import { copyToClipboard } from './clipboard.js';
 import { resolveHubConfig } from './config.js';
 import { renderWorkbenchHtml } from './dashboard.js';
+import {
+  HttpBodyError,
+  readJsonBody,
+  safeDecodeParam,
+  sendJson,
+  serveBatchAssetFile,
+} from './http-utils.js';
 import { BatchStore, BatchValidationError, decodeBase64Image } from './store.js';
-
-const MAX_JSON_BODY_BYTES = 30 * 1024 * 1024; // 30MB
-const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
-const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 
 const CORS_ORIGIN_PATTERNS = [
   /^chrome-extension:\/\/.+$/,
@@ -55,15 +58,6 @@ export interface HubServerInstance {
   close: () => Promise<void>;
 }
 
-class HttpBodyError extends Error {
-  constructor(
-    readonly statusCode: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 function isAllowedOrigin(origin: string | undefined): origin is string {
   if (!origin) return false;
   return CORS_ORIGIN_PATTERNS.some((re) => re.test(origin));
@@ -79,43 +73,10 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(payload);
-}
-
 function sendText(res: ServerResponse, statusCode: number, contentType: string, body: string | Buffer): void {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', contentType);
   res.end(body);
-}
-
-async function readJsonBody(req: IncomingMessage, allowEmpty = false): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
-    totalBytes += buf.length;
-    if (totalBytes > MAX_JSON_BODY_BYTES) {
-      throw new HttpBodyError(413, 'Request body exceeds 30MB limit');
-    }
-    chunks.push(buf);
-  }
-
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) {
-    if (allowEmpty) return {};
-    throw new HttpBodyError(400, 'Request body must not be empty');
-  }
-
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new HttpBodyError(400, 'Invalid JSON body');
-  }
 }
 
 function resolveDefaultAnnotatorDistDir(): string {
@@ -252,14 +213,6 @@ function parseStatusParam(raw: string | null): BatchStatus | undefined {
   return undefined;
 }
 
-function safeDecodeParam(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
-
 function sendBatchResponse(
   res: ServerResponse,
   batch: Parameters<typeof formatBatchMarkdown>[0],
@@ -271,56 +224,6 @@ function sendBatchResponse(
     return;
   }
   sendJson(res, 200, { ok: true, batch, markdown });
-}
-
-async function serveBatchAsset(
-  res: ServerResponse,
-  homeDir: string,
-  rawId: string,
-  rawFile: string,
-  isCrop: boolean,
-): Promise<void> {
-  const id = safeDecodeParam(rawId);
-  const file = safeDecodeParam(rawFile);
-
-  if (
-    !id ||
-    !file ||
-    !SAFE_ID_RE.test(id) ||
-    !SAFE_FILENAME_RE.test(file) ||
-    file === '.' ||
-    file === '..' ||
-    file.includes('..')
-  ) {
-    sendJson(res, 400, { ok: false, error: 'Invalid batch asset identifier' });
-    return;
-  }
-
-  const batchAssetRoot = path.resolve(homeDir, 'assets', id);
-  const target = isCrop
-    ? path.resolve(batchAssetRoot, 'crops', file)
-    : path.resolve(batchAssetRoot, file);
-
-  if (!target.startsWith(`${batchAssetRoot}${path.sep}`)) {
-    sendJson(res, 400, { ok: false, error: 'Invalid batch asset path' });
-    return;
-  }
-
-  try {
-    const stat = await fs.stat(target);
-    if (!stat.isFile()) {
-      sendJson(res, 404, { ok: false, error: 'Asset not found' });
-      return;
-    }
-    const data = await fs.readFile(target);
-    sendText(res, 200, 'image/png', data);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      sendJson(res, 404, { ok: false, error: 'Asset not found' });
-      return;
-    }
-    throw err;
-  }
 }
 
 async function tryServeAnnotatorAsset(
@@ -452,7 +355,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
       const resolveMatch = pathname.match(/^\/api\/batches\/([^/]+)\/resolve$/);
       if (method === 'POST' && resolveMatch?.[1]) {
         const idParam = decodeURIComponent(resolveMatch[1]);
-        const body = (await readJsonBody(req, true)) as { resolvedBy?: unknown };
+        const body = (await readJsonBody(req, { allowEmpty: true })) as { resolvedBy?: unknown };
         const resolvedBy = typeof body?.resolvedBy === 'string' ? body.resolvedBy : undefined;
         const targetId = idParam === 'latest' ? undefined : idParam;
         const batch = await store.resolveBatch(targetId, resolvedBy);
@@ -467,14 +370,14 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
       // GET /api/batches/:id/assets/crops/:file
       const cropAssetMatch = pathname.match(/^\/api\/batches\/([^/]+)\/assets\/crops\/([^/]+)$/);
       if (method === 'GET' && cropAssetMatch?.[1] && cropAssetMatch[2]) {
-        await serveBatchAsset(res, store.homeDir, cropAssetMatch[1], cropAssetMatch[2], true);
+        await serveBatchAssetFile(res, store.homeDir, cropAssetMatch[1], cropAssetMatch[2], true);
         return;
       }
 
       // GET /api/batches/:id/assets/:file
       const assetMatch = pathname.match(/^\/api\/batches\/([^/]+)\/assets\/([^/]+)$/);
       if (method === 'GET' && assetMatch?.[1] && assetMatch[2]) {
-        await serveBatchAsset(res, store.homeDir, assetMatch[1], assetMatch[2], false);
+        await serveBatchAssetFile(res, store.homeDir, assetMatch[1], assetMatch[2], false);
         return;
       }
 

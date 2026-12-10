@@ -3,12 +3,16 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
+  "main": "./src/canvas.ts",
+  "exports": {
+    ".": "./src/canvas.ts",
+    "./canvas.css": "./src/canvas.css"
+  },
   "dependencies": {
     "@point2ai/protocol": "*"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }

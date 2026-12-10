@@ -1,9 +1,14 @@
 {
   "name": "dsh-plugin-point2ai",
   "version": "0.1.0",
-  "description": "DeepSeek Harness 原生插件：集成 point2ai 跨技术栈 UI 批注工具、本地服务与输入栏快捷入口",
+  "description": "DeepSeek Harness 原生插件：集成 point2ai 跨技术栈 UI 批注工具、左侧批注记录面板与看图灯箱原地批注",
   "license": "MIT",
-  "private": true,
+  "author": "LiuL (https://github.com/duduk233)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duduk233/point2ai.git",
+    "directory": "packages/dsh"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "engines": {
@@ -11,7 +16,6 @@
   },
   "exports": {
     ".": "./dist/index.js",
-    "./skill": "./dist/skill.js",
     "./client": "./dist/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
@@ -19,7 +23,8 @@
   "files": [
     "dist",
     "cordis.patch.yml",
-    "package.json"
+    "README.md",
+    "LICENSE"
   ],
   "keywords": [
     "dsh",
@@ -35,7 +40,10 @@
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-conversation"
       ],
       "platform": "web"
@@ -43,23 +51,24 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test",
+    "pack:release": "npm test && npm pack"
   },
-  "dependencies": {
+  "devDependencies": {
+    "@point2ai/annotator": "*",
     "@point2ai/hub": "*",
     "@point2ai/protocol": "*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-skill": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1",
     "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-skill": {
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {
