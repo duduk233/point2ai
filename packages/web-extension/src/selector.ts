@@ -316,10 +316,13 @@ export function sanitizeOuterHtml(el: Element, maxLen = 1200): string {
   return sanitizeOuterHtmlString(el.outerHTML || '', maxLen);
 }
 
-export function renderWebBatchMarkdownFallback(req: SubmitWebBatchRequest): string {
+function buildWebBatchFromRequest(
+  req: SubmitWebBatchRequest,
+  options: { id: string; cleanScreenshotPath?: string },
+): AnnotationBatch {
   const now = new Date().toISOString();
-  const batch: AnnotationBatch = {
-    id: 'offline',
+  return {
+    id: options.id,
     version: 1,
     mode: 'web',
     status: 'open',
@@ -330,6 +333,7 @@ export function renderWebBatchMarkdownFallback(req: SubmitWebBatchRequest): stri
       title: req.context.title,
       viewport: req.context.viewport,
       userAgent: req.context.userAgent,
+      ...(options.cleanScreenshotPath ? { cleanScreenshotPath: options.cleanScreenshotPath } : {}),
     },
     items: req.items.map((item, idx) => ({
       id: `item_${idx + 1}`,
@@ -340,6 +344,22 @@ export function renderWebBatchMarkdownFallback(req: SubmitWebBatchRequest): stri
     })),
     summary: '',
   };
+}
 
-  return formatBatchMarkdown(batch);
+export function renderWebBatchMarkdownFallback(req: SubmitWebBatchRequest): string {
+  return formatBatchMarkdown(buildWebBatchFromRequest(req, { id: 'offline' }));
+}
+
+export function renderWebBatchMarkdownPreview(
+  req: SubmitWebBatchRequest,
+  options?: { attachScreenshot?: boolean },
+): string {
+  return formatBatchMarkdown(
+    buildWebBatchFromRequest(req, {
+      id: '待提交预览',
+      cleanScreenshotPath: options?.attachScreenshot
+        ? '（提交后自动截取无标注页面原图，需本地服务在线）'
+        : undefined,
+    }),
+  );
 }

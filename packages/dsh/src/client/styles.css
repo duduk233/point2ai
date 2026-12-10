@@ -1,4 +1,7 @@
-.p2a-dsh-theme {
+.p2a-dsh-theme,
+:root.light .p2a-dsh-theme,
+[data-theme="light"] .p2a-dsh-theme,
+.light .p2a-dsh-theme {
   --p2a-primary: #0b57d0;
   --p2a-on-primary: #ffffff;
   --p2a-primary-container: #d3e3fd;
@@ -36,6 +39,26 @@
     --p2a-error-fg: #f2b8b5;
     --p2a-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   }
+}
+
+:root.dark .p2a-dsh-theme,
+[data-theme="dark"] .p2a-dsh-theme,
+.dark .p2a-dsh-theme {
+  --p2a-primary: #a8c7fa;
+  --p2a-on-primary: #062e6f;
+  --p2a-primary-container: #0842a0;
+  --p2a-on-primary-container: #d3e3fd;
+  --p2a-surface: #1e1f20;
+  --p2a-surface-container: #282a2c;
+  --p2a-surface-container-high: #333538;
+  --p2a-on-surface: #e3e3e3;
+  --p2a-on-surface-variant: #c4c7c5;
+  --p2a-outline-variant: #444746;
+  --p2a-success-bg: #133822;
+  --p2a-success-fg: #81c995;
+  --p2a-error-bg: #4a1917;
+  --p2a-error-fg: #f2b8b5;
+  --p2a-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
 .p2a-dsh-launcher {

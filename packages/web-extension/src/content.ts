@@ -17,6 +17,7 @@ import {
   extractComputedStyles,
   extractTextPreview,
   renderWebBatchMarkdownFallback,
+  renderWebBatchMarkdownPreview,
   sanitizeOuterHtml,
 } from './selector.js';
 import { CONTENT_STYLES } from './styles.js';
@@ -41,6 +42,8 @@ interface AnnotatedItemDraft {
 interface ItemDomNodes {
   box: HTMLDivElement;
   pin: HTMLButtonElement;
+  pinNumEl: HTMLSpanElement;
+  pinTipEl: HTMLSpanElement;
   pinPos: Point2D;
   visible: boolean;
 }
@@ -94,6 +97,9 @@ class Point2AiOverlay {
   private items: AnnotatedItemDraft[] = [];
   private itemNodes = new Map<string, ItemDomNodes>();
   private activeItemId: string | null = null;
+  private listOpen = false;
+  private previewOpen = false;
+  private previewTab: 'prompt' | 'summary' = 'prompt';
   private hoveredEl: Element | null = null;
   private lastMouseX: number | null = null;
   private lastMouseY: number | null = null;
@@ -118,11 +124,23 @@ class Point2AiOverlay {
   private popoverConfirmBtn: HTMLButtonElement | null = null;
   private popoverDeleteBtn: HTMLButtonElement | null = null;
   private hudEl: HTMLDivElement | null = null;
-  private hudCountEl: HTMLSpanElement | null = null;
+  private listToggleBtnEl: HTMLButtonElement | null = null;
+  private listDropdownEl: HTMLDivElement | null = null;
+  private listItemsEl: HTMLDivElement | null = null;
   private screenshotCheckboxEl: HTMLInputElement | null = null;
   private clearBtnEl: HTMLButtonElement | null = null;
+  private previewBtnEl: HTMLButtonElement | null = null;
+  private copyBtnEl: HTMLButtonElement | null = null;
   private submitBtnEl: HTMLButtonElement | null = null;
   private exitBtnEl: HTMLButtonElement | null = null;
+  private previewBackdropEl: HTMLDivElement | null = null;
+  private previewTabPromptEl: HTMLButtonElement | null = null;
+  private previewTabSummaryEl: HTMLButtonElement | null = null;
+  private previewCodeEl: HTMLPreElement | null = null;
+  private previewSummaryEl: HTMLDivElement | null = null;
+  private previewBackBtnEl: HTMLButtonElement | null = null;
+  private previewCopyBtnEl: HTMLButtonElement | null = null;
+  private previewSubmitBtnEl: HTMLButtonElement | null = null;
   private snackbarEl: HTMLDivElement | null = null;
 
   toggle(): boolean {
@@ -164,7 +182,7 @@ class Point2AiOverlay {
           <span class="p2a-chip"></span>
         </div>
         <div class="p2a-source-line" style="display:none"></div>
-        <textarea class="p2a-textarea" placeholder="描述你想修改的样式、交互或文案问题（Enter 确认，Shift+Enter 换行）…"></textarea>
+        <textarea class="p2a-textarea" placeholder="描述你想修改的样式、交互或文案问题（Enter 确认并收起，Shift+Enter 换行）…"></textarea>
         <div class="p2a-error-text" role="alert"></div>
         <div class="p2a-popover-actions">
           <button type="button" class="p2a-btn p2a-btn-danger" data-action="delete">删除</button>
@@ -174,21 +192,52 @@ class Point2AiOverlay {
           </div>
         </div>
       </div>
+      <div class="p2a-list-dropdown" hidden role="region" aria-label="批注清单">
+        <div class="p2a-list-head">
+          <span>已添加批注（点击条目可重新展开编辑）</span>
+          <button type="button" class="p2a-btn p2a-btn-danger" data-action="clear">清空全部</button>
+        </div>
+        <div class="p2a-list-items"></div>
+      </div>
       <div class="p2a-hud" role="toolbar" aria-label="point2ai 工具栏">
         <span class="p2a-hud-brand">
           <span class="p2a-hud-dot"></span>
-          <span class="p2a-hud-count">point2ai · 点击页面任意元素开始批注</span>
+          <button type="button" class="p2a-hud-list-btn" data-action="toggle-list" aria-expanded="false">点击页面元素开始批注</button>
         </span>
         <span class="p2a-divider"></span>
-        <label class="p2a-check">
+        <label class="p2a-check" title="提交至本地 Hub 时同步保存无涂鸦页面原图">
           <input type="checkbox" checked data-action="toggle-screenshot" />
-          <span>附带无标注页面原图</span>
+          <span>附带原图</span>
         </label>
         <span class="p2a-divider"></span>
         <div class="p2a-hud-actions">
-          <button type="button" class="p2a-btn p2a-btn-text" data-action="clear">清空</button>
-          <button type="button" class="p2a-btn p2a-btn-primary" data-action="submit">提交 (${SUBMIT_SHORTCUT_LABEL})</button>
-          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="exit">退出 (Esc)</button>
+          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview" disabled>预览提示词</button>
+          <button type="button" class="p2a-btn p2a-btn-text" data-action="copy" disabled>复制</button>
+          <button type="button" class="p2a-btn p2a-btn-primary" data-action="submit" disabled>提交 (${SUBMIT_SHORTCUT_LABEL})</button>
+          <button type="button" class="p2a-btn p2a-btn-text" data-action="exit">退出 (Esc)</button>
+        </div>
+      </div>
+      <div class="p2a-preview-backdrop" hidden role="dialog" aria-modal="true" aria-label="预览发给 AI 的提示词">
+        <div class="p2a-preview-card">
+          <div class="p2a-preview-head">
+            <div>
+              <h3 class="p2a-preview-title">预览发给 AI 的提示词</h3>
+              <div class="p2a-preview-sub">定位标识与纯文本指令已解耦 · 支持提交前直接复制或逐条核对</div>
+            </div>
+            <div class="p2a-preview-tabs">
+              <button type="button" class="p2a-preview-tab is-active" data-preview-tab="prompt">AI 提示词</button>
+              <button type="button" class="p2a-preview-tab" data-preview-tab="summary">批注核对</button>
+            </div>
+          </div>
+          <div class="p2a-preview-body">
+            <pre class="p2a-preview-code"></pre>
+            <div class="p2a-preview-summary" hidden></div>
+          </div>
+          <div class="p2a-preview-footer">
+            <button type="button" class="p2a-btn p2a-btn-text" data-action="preview-back">返回继续标</button>
+            <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview-copy">复制提示词</button>
+            <button type="button" class="p2a-btn p2a-btn-primary" data-action="preview-submit">提交 (${SUBMIT_SHORTCUT_LABEL})</button>
+          </div>
         </div>
       </div>
       <div class="p2a-snackbar" role="status" aria-live="polite"></div>
@@ -213,11 +262,23 @@ class Point2AiOverlay {
     this.popoverConfirmBtn = root.querySelector('[data-action="confirm"]');
     this.popoverDeleteBtn = root.querySelector('[data-action="delete"]');
     this.hudEl = root.querySelector('.p2a-hud');
-    this.hudCountEl = root.querySelector('.p2a-hud-count');
+    this.listToggleBtnEl = root.querySelector('[data-action="toggle-list"]');
+    this.listDropdownEl = root.querySelector('.p2a-list-dropdown');
+    this.listItemsEl = root.querySelector('.p2a-list-items');
     this.screenshotCheckboxEl = root.querySelector('[data-action="toggle-screenshot"]');
     this.clearBtnEl = root.querySelector('[data-action="clear"]');
+    this.previewBtnEl = root.querySelector('[data-action="preview"]');
+    this.copyBtnEl = root.querySelector('[data-action="copy"]');
     this.submitBtnEl = root.querySelector('[data-action="submit"]');
     this.exitBtnEl = root.querySelector('[data-action="exit"]');
+    this.previewBackdropEl = root.querySelector('.p2a-preview-backdrop');
+    this.previewTabPromptEl = root.querySelector('[data-preview-tab="prompt"]');
+    this.previewTabSummaryEl = root.querySelector('[data-preview-tab="summary"]');
+    this.previewCodeEl = root.querySelector('.p2a-preview-code');
+    this.previewSummaryEl = root.querySelector('.p2a-preview-summary');
+    this.previewBackBtnEl = root.querySelector('[data-action="preview-back"]');
+    this.previewCopyBtnEl = root.querySelector('[data-action="preview-copy"]');
+    this.previewSubmitBtnEl = root.querySelector('[data-action="preview-submit"]');
     this.snackbarEl = root.querySelector('.p2a-snackbar');
 
     this.bindUiEvents();
@@ -240,6 +301,7 @@ class Point2AiOverlay {
 
     this.popoverTextareaEl?.addEventListener('input', () => {
       this.clearPopoverValidationError();
+      this.renderHud();
     });
 
     this.popoverTextareaEl?.addEventListener('keydown', (e) => {
@@ -281,10 +343,26 @@ class Point2AiOverlay {
 
     this.screenshotCheckboxEl?.addEventListener('change', () => {
       this.attachScreenshot = Boolean(this.screenshotCheckboxEl?.checked);
+      if (this.previewOpen) {
+        this.refreshPreviewContent();
+      }
+    });
+
+    this.listToggleBtnEl?.addEventListener('click', () => {
+      if (this.items.length === 0) return;
+      this.toggleListDropdown();
     });
 
     this.clearBtnEl?.addEventListener('click', () => {
       this.clearAllItems();
+    });
+
+    this.previewBtnEl?.addEventListener('click', () => {
+      this.openPreviewModal();
+    });
+
+    this.copyBtnEl?.addEventListener('click', () => {
+      void this.copyLivePrompt();
     });
 
     this.submitBtnEl?.addEventListener('click', () => {
@@ -293,6 +371,33 @@ class Point2AiOverlay {
 
     this.exitBtnEl?.addEventListener('click', () => {
       this.exitPicker();
+    });
+
+    this.previewBackdropEl?.addEventListener('click', (e) => {
+      if (e.target === this.previewBackdropEl) {
+        this.closePreviewModal();
+      }
+    });
+
+    this.previewTabPromptEl?.addEventListener('click', () => {
+      this.switchPreviewTab('prompt');
+    });
+
+    this.previewTabSummaryEl?.addEventListener('click', () => {
+      this.switchPreviewTab('summary');
+    });
+
+    this.previewBackBtnEl?.addEventListener('click', () => {
+      this.closePreviewModal();
+    });
+
+    this.previewCopyBtnEl?.addEventListener('click', () => {
+      void this.copyLivePrompt();
+    });
+
+    this.previewSubmitBtnEl?.addEventListener('click', () => {
+      this.closePreviewModal();
+      void this.submitAll();
     });
   }
 
@@ -439,6 +544,8 @@ class Point2AiOverlay {
     if (this.hoverBoxEl) this.hoverBoxEl.style.display = 'none';
     if (this.hoverPillEl) this.hoverPillEl.style.display = 'none';
     if (this.popoverEl) this.popoverEl.classList.remove('open');
+    this.toggleListDropdown(false);
+    this.closePreviewModal();
 
     if (keepSnackbar) {
       if (this.hudEl) this.hudEl.style.display = 'none';
@@ -472,11 +579,23 @@ class Point2AiOverlay {
     this.popoverConfirmBtn = null;
     this.popoverDeleteBtn = null;
     this.hudEl = null;
-    this.hudCountEl = null;
+    this.listToggleBtnEl = null;
+    this.listDropdownEl = null;
+    this.listItemsEl = null;
     this.screenshotCheckboxEl = null;
     this.clearBtnEl = null;
+    this.previewBtnEl = null;
+    this.copyBtnEl = null;
     this.submitBtnEl = null;
     this.exitBtnEl = null;
+    this.previewBackdropEl = null;
+    this.previewTabPromptEl = null;
+    this.previewTabSummaryEl = null;
+    this.previewCodeEl = null;
+    this.previewSummaryEl = null;
+    this.previewBackBtnEl = null;
+    this.previewCopyBtnEl = null;
+    this.previewSubmitBtnEl = null;
     this.snackbarEl = null;
   }
 
@@ -558,7 +677,11 @@ class Point2AiOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (this.activeItemId) {
+      if (this.previewOpen) {
+        this.closePreviewModal();
+      } else if (this.listOpen) {
+        this.toggleListDropdown(false);
+      } else if (this.activeItemId) {
         this.cancelActivePopover();
       } else {
         this.exitPicker();
@@ -621,20 +744,26 @@ class Point2AiOverlay {
     };
   }
 
-  private selectElement(el: Element): void {
-    if (this.activeItemId) {
-      const current = this.items.find((i) => i.id === this.activeItemId);
-      const trimmed = this.popoverTextareaEl?.value.trim() ?? '';
-      if (trimmed) {
-        this.confirmActivePopover();
-      } else if (current && !current.confirmed) {
-        this.items = this.items.filter((i) => i.id !== current.id);
-        this.activeItemId = null;
-        this.popoverEl?.classList.remove('open');
-      } else {
-        this.cancelActivePopover();
-      }
+  private flushOpenPopoverBeforeSwitch(): void {
+    if (!this.activeItemId) return;
+    const current = this.items.find((i) => i.id === this.activeItemId);
+    const trimmed = this.popoverTextareaEl?.value.trim() ?? '';
+    if (trimmed) {
+      this.confirmActivePopover();
+    } else if (current && !current.confirmed) {
+      this.items = this.items.filter((i) => i.id !== current.id);
+      this.activeItemId = null;
+      this.popoverEl?.classList.remove('open');
+    } else {
+      this.cancelActivePopover();
     }
+  }
+
+  private selectElement(el: Element): void {
+    if (this.listOpen) {
+      this.toggleListDropdown(false);
+    }
+    this.flushOpenPopoverBeforeSwitch();
 
     const existing = this.items.find((i) => i.element === el);
     if (existing) {
@@ -825,10 +954,14 @@ class Point2AiOverlay {
     const pin = document.createElement('button');
     pin.type = 'button';
     pin.className = 'p2a-pin';
+    const pinNumEl = document.createElement('span');
+    pinNumEl.className = 'p2a-pin-num';
+    const pinTipEl = document.createElement('span');
+    pinTipEl.className = 'p2a-pin-tip';
+    pin.append(pinNumEl, pinTipEl);
     pin.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.openPopover(itemId);
-      this.renderItems();
+      this.focusItemForEdit(itemId);
     });
 
     this.itemsLayerEl.appendChild(box);
@@ -837,6 +970,8 @@ class Point2AiOverlay {
     const nodes: ItemDomNodes = {
       box,
       pin,
+      pinNumEl,
+      pinTipEl,
       pinPos: { x: 0, y: 0 },
       visible: false,
     };
@@ -893,10 +1028,14 @@ class Point2AiOverlay {
       nodes.pinPos = pinPos;
 
       const label = String(idx + 1);
-      if (nodes.pin.textContent !== label) {
-        nodes.pin.textContent = label;
+      if (nodes.pinNumEl.textContent !== label) {
+        nodes.pinNumEl.textContent = label;
       }
-      nodes.pin.title = item.note || item.target.selector;
+      const trimmedNote = item.note.trim();
+      if (nodes.pinTipEl.textContent !== trimmedNote) {
+        nodes.pinTipEl.textContent = trimmedNote;
+      }
+      nodes.pin.title = trimmedNote || item.target.selector;
       nodes.pin.className = isActive ? 'p2a-pin active' : 'p2a-pin';
       nodes.pin.style.display = 'inline-flex';
       nodes.pin.style.setProperty('--p2a-x', `${pinPos.x}px`);
@@ -932,22 +1071,253 @@ class Point2AiOverlay {
     this.popoverEl.style.top = `${pos.top}px`;
   }
 
+  private getEffectiveItems(): Array<{ item: AnnotatedItemDraft; note: string; index: number }> {
+    const out: Array<{ item: AnnotatedItemDraft; note: string; index: number }> = [];
+    this.items.forEach((item, idx) => {
+      const note =
+        this.activeItemId === item.id
+          ? this.popoverTextareaEl?.value.trim() || item.note.trim()
+          : item.confirmed
+            ? item.note.trim()
+            : '';
+      if (note) {
+        out.push({ item, note, index: idx + 1 });
+      }
+    });
+    return out;
+  }
+
+  private buildRequestPayload(
+    entries: ReadonlyArray<{ item: AnnotatedItemDraft; note: string }>,
+  ): SubmitWebBatchRequest {
+    return {
+      mode: 'web',
+      context: {
+        url: window.location.href,
+        title: document.title || '',
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          dpr: window.devicePixelRatio || 1,
+        },
+        userAgent: navigator.userAgent,
+      },
+      items: entries.map(({ item, note }) => ({
+        note,
+        target: item.element.isConnected ? this.captureTarget(item.element) : item.target,
+      })),
+    };
+  }
+
+  private toggleListDropdown(force?: boolean): void {
+    const next = force ?? !this.listOpen;
+    this.listOpen = next;
+    if (this.listDropdownEl) {
+      this.listDropdownEl.hidden = !next;
+    }
+    if (this.listToggleBtnEl) {
+      this.listToggleBtnEl.classList.toggle('is-open', next);
+      this.listToggleBtnEl.setAttribute('aria-expanded', String(next));
+    }
+    if (next) {
+      this.renderListDropdown();
+    }
+  }
+
+  private renderListDropdown(): void {
+    if (!this.listItemsEl) return;
+    this.listItemsEl.replaceChildren();
+
+    this.items.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = `p2a-list-row${item.id === this.activeItemId ? ' is-active' : ''}`;
+
+      const main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'p2a-list-main';
+
+      const badge = document.createElement('span');
+      badge.className = 'p2a-badge';
+      badge.textContent = `#${idx + 1}`;
+
+      const copy = document.createElement('span');
+      copy.className = 'p2a-list-copy';
+
+      const noteEl = document.createElement('span');
+      noteEl.className = 'p2a-list-note';
+      noteEl.textContent = item.note.trim() || '（待补充修改说明）';
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'p2a-list-meta';
+      metaEl.textContent = item.target.selector;
+
+      copy.append(noteEl, metaEl);
+      main.append(badge, copy);
+      main.addEventListener('click', () => {
+        this.focusItemForEdit(item.id);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'p2a-list-del';
+      delBtn.textContent = '✕';
+      delBtn.title = '删除此条';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.deleteItem(item.id);
+      });
+
+      row.append(main, delBtn);
+      this.listItemsEl?.appendChild(row);
+    });
+  }
+
+  private focusItemForEdit(itemId: string): void {
+    const targetItem = this.items.find((i) => i.id === itemId);
+    if (!targetItem) return;
+
+    this.toggleListDropdown(false);
+    this.closePreviewModal();
+    if (this.activeItemId && this.activeItemId !== itemId) {
+      this.flushOpenPopoverBeforeSwitch();
+    }
+
+    if (targetItem.element.isConnected) {
+      const rect = targetItem.element.getBoundingClientRect();
+      if (isRectOutsideViewport(rect, window.innerWidth, window.innerHeight)) {
+        targetItem.element.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    }
+
+    this.openPopover(itemId);
+    this.renderAll();
+  }
+
+  private switchPreviewTab(tab: 'prompt' | 'summary'): void {
+    this.previewTab = tab;
+    const isPrompt = tab === 'prompt';
+    this.previewTabPromptEl?.classList.toggle('is-active', isPrompt);
+    this.previewTabSummaryEl?.classList.toggle('is-active', !isPrompt);
+    if (this.previewCodeEl) this.previewCodeEl.hidden = !isPrompt;
+    if (this.previewSummaryEl) this.previewSummaryEl.hidden = isPrompt;
+  }
+
+  private refreshPreviewContent(): void {
+    const effective = this.getEffectiveItems();
+    if (effective.length === 0) return;
+
+    const payload = this.buildRequestPayload(effective);
+    if (this.previewCodeEl) {
+      this.previewCodeEl.textContent = renderWebBatchMarkdownPreview(payload, {
+        attachScreenshot: this.attachScreenshot,
+      });
+    }
+
+    if (this.previewSummaryEl) {
+      this.previewSummaryEl.replaceChildren();
+      effective.forEach(({ item, note, index }) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'p2a-preview-row';
+
+        const badge = document.createElement('span');
+        badge.className = 'p2a-badge';
+        badge.textContent = `#${index}`;
+
+        const body = document.createElement('span');
+        body.className = 'p2a-preview-row-body';
+
+        const noteEl = document.createElement('span');
+        noteEl.className = 'p2a-preview-row-note';
+        noteEl.textContent = note;
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'p2a-preview-row-meta';
+        metaEl.textContent = `${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`;
+
+        body.append(noteEl, metaEl);
+        row.append(badge, body);
+        row.addEventListener('click', () => {
+          this.focusItemForEdit(item.id);
+        });
+        this.previewSummaryEl?.appendChild(row);
+      });
+    }
+  }
+
+  private openPreviewModal(): void {
+    this.toggleListDropdown(false);
+    this.flushOpenPopoverBeforeSwitch();
+    const effective = this.getEffectiveItems();
+    if (effective.length === 0) {
+      this.showSnackbar('请先完成至少一条批注再预览');
+      return;
+    }
+
+    this.refreshPreviewContent();
+    this.switchPreviewTab('prompt');
+    this.previewOpen = true;
+    if (this.previewBackdropEl) {
+      this.previewBackdropEl.hidden = false;
+    }
+  }
+
+  private closePreviewModal(): void {
+    this.previewOpen = false;
+    if (this.previewBackdropEl) {
+      this.previewBackdropEl.hidden = true;
+    }
+  }
+
+  private async copyLivePrompt(): Promise<void> {
+    this.flushOpenPopoverBeforeSwitch();
+    const effective = this.getEffectiveItems();
+    if (effective.length === 0) {
+      this.showSnackbar('请先完成至少一条批注再复制');
+      return;
+    }
+
+    const md = renderWebBatchMarkdownPreview(this.buildRequestPayload(effective), {
+      attachScreenshot: this.attachScreenshot,
+    });
+    const copied = await copyTextToClipboard(md);
+    this.showSnackbar(
+      copied ? '已复制完整提示词到剪贴板' : '浏览器限制剪贴板写入，请打开「预览提示词」手动复制',
+    );
+  }
+
   private renderHud(): void {
     const confirmedCount = this.items.filter((i) => i.confirmed).length;
-    if (this.hudCountEl) {
-      this.hudCountEl.textContent =
-        confirmedCount > 0
-          ? `point2ai · 已标 ${confirmedCount} 项`
-          : 'point2ai · 点击页面任意元素开始批注';
+    const totalCount = this.items.length;
+    const effectiveCount = this.getEffectiveItems().length;
+
+    if (this.listToggleBtnEl) {
+      this.listToggleBtnEl.classList.toggle('has-items', totalCount > 0);
+      this.listToggleBtnEl.textContent =
+        totalCount > 0 ? `已标 ${totalCount} 条 ▾` : '点击页面元素开始批注';
+      this.listToggleBtnEl.disabled = totalCount === 0;
+    }
+
+    if (totalCount === 0 && this.listOpen) {
+      this.toggleListDropdown(false);
+    } else if (this.listOpen) {
+      this.renderListDropdown();
+    }
+
+    if (this.previewBtnEl) {
+      this.previewBtnEl.disabled = this.submitting || effectiveCount === 0;
+    }
+    if (this.copyBtnEl) {
+      this.copyBtnEl.disabled = this.submitting || effectiveCount === 0;
     }
     if (this.submitBtnEl) {
-      this.submitBtnEl.disabled = this.submitting || confirmedCount === 0;
+      this.submitBtnEl.disabled = this.submitting || (confirmedCount === 0 && effectiveCount === 0);
       this.submitBtnEl.textContent = this.submitting
         ? '提交中…'
         : `提交 (${SUBMIT_SHORTCUT_LABEL})`;
     }
     if (this.clearBtnEl) {
-      this.clearBtnEl.disabled = this.items.length === 0 || this.submitting;
+      this.clearBtnEl.disabled = totalCount === 0 || this.submitting;
     }
   }
 
@@ -1018,23 +1388,9 @@ class Point2AiOverlay {
     this.renderHud();
 
     try {
-      const payload: SubmitWebBatchRequest = {
-        mode: 'web',
-        context: {
-          url: window.location.href,
-          title: document.title || '',
-          viewport: {
-            width: window.innerWidth,
-            height: window.innerHeight,
-            dpr: window.devicePixelRatio || 1,
-          },
-          userAgent: navigator.userAgent,
-        },
-        items: readyItems.map((item) => ({
-          note: item.note,
-          target: item.element.isConnected ? this.captureTarget(item.element) : item.target,
-        })),
-      };
+      const payload = this.buildRequestPayload(
+        readyItems.map((item) => ({ item, note: item.note })),
+      );
 
       const healthRes = (await chrome.runtime
         .sendMessage<ExtensionMessage, HubHealthResponse>({

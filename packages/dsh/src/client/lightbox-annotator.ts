@@ -18,9 +18,10 @@ import {
 import {
   buildLiveImagePreviewMarkdown,
   clearImageDraft,
+  copyTextSafe,
   extractLightboxImageInfo,
+  findDshImageLightbox,
   getImageDraft,
-  isDshImageLightboxNode,
   saveImageDraft,
   type LiveAnnotationDraftItem,
 } from './lightbox-utils';
@@ -74,16 +75,6 @@ function createItemId(): string {
 
 function formatCoords(shape: 'box' | 'point', px: RectPx): string {
   return shape === 'point' ? `px(${px.x}, ${px.y})` : `px(${px.x}, ${px.y}, ${px.w}, ${px.h})`;
-}
-
-async function copyTextSafe(text: string): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function extractCleanPngBase64(
@@ -1607,9 +1598,8 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
 
     if (activeLightbox) return;
 
-    const children = Array.from(document.body.children);
-    const match = children.find((node) => isDshImageLightboxNode(node));
-    if (!match || !(match instanceof HTMLElement)) return;
+    const match = findDshImageLightbox(document);
+    if (!match) return;
 
     const info = extractLightboxImageInfo(match);
     if (!info) return;
@@ -1651,14 +1641,27 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     triggerBtn = pill;
   };
 
+  let syncRafId: number | null = null;
+  const scheduleSync = () => {
+    if (syncRafId !== null) return;
+    syncRafId = window.requestAnimationFrame(() => {
+      syncRafId = null;
+      syncWithDom();
+    });
+  };
+
   window.addEventListener('keydown', onLightboxShortcut, false);
-  const observer = new MutationObserver(() => syncWithDom());
-  observer.observe(document.body, { childList: true });
+  const observer = new MutationObserver(() => scheduleSync());
+  observer.observe(document.body, { childList: true, subtree: true });
   syncWithDom();
 
   return () => {
     window.removeEventListener('keydown', onLightboxShortcut, false);
     observer.disconnect();
+    if (syncRafId !== null) {
+      window.cancelAnimationFrame(syncRafId);
+      syncRafId = null;
+    }
     removeTrigger();
     activeSession?.destroy();
     activeSession = null;

@@ -4,6 +4,7 @@ import { validateSubmitRequest, type SubmitWebBatchRequest } from '@point2ai/pro
 import {
   buildBreadcrumb,
   renderWebBatchMarkdownFallback,
+  renderWebBatchMarkdownPreview,
   sanitizeOuterHtmlString,
 } from '../src/selector.js';
 
@@ -126,4 +127,39 @@ test('buildBreadcrumb formats up to 6 ancestor labels cleanly', () => {
     'div',
     'button#submit-btn',
   ]);
+});
+
+test('renderWebBatchMarkdownPreview generates structured prompt with optional screenshot note', () => {
+  const req: SubmitWebBatchRequest = {
+    mode: 'web',
+    context: {
+      url: 'https://example.com/app',
+      title: 'Example App',
+      viewport: { width: 1280, height: 800, dpr: 2 },
+      userAgent: 'test',
+    },
+    items: [
+      {
+        note: '把主按钮改成胶囊圆角',
+        target: {
+          kind: 'web',
+          selector: 'button#submit',
+          breadcrumb: ['main', 'button#submit'],
+          tagName: 'button',
+          rect: { x: 100, y: 200, w: 120, h: 40 },
+          textPreview: '提交',
+          outerHtmlSnippet: '<button id="submit">提交</button>',
+        },
+      },
+    ],
+  };
+
+  const withShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: true });
+  assert.match(withShot, /`待提交预览`/);
+  assert.match(withShot, /### #1 把主按钮改成胶囊圆角/);
+  assert.match(withShot, /`button#submit`/);
+  assert.match(withShot, /提交后自动截取无标注页面原图/);
+
+  const withoutShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: false });
+  assert.doesNotMatch(withoutShot, /干净参考图/);
 });

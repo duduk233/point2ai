@@ -33,7 +33,9 @@ const {
   appendBatchToDraft,
   buildLiveImagePreviewMarkdown,
   clearImageDraft,
+  findDshImageLightbox,
   getImageDraft,
+  isDshImageLightboxNode,
   saveImageDraft,
 } = await import('../src/client/lightbox-utils.ts');
 
@@ -242,4 +244,77 @@ test('buildLiveImagePreviewMarkdown renders structured live preview and draft ca
   assert.equal(getImageDraft('img://1').length, 1);
   clearImageDraft('img://1');
   assert.equal(getImageDraft('img://1').length, 0);
+});
+
+test('isDshImageLightboxNode and findDshImageLightbox ignore own dialogs and tiny icons', () => {
+  const prevHtmlElement = globalThis.HTMLElement;
+  class MockHtmlElement {
+    constructor(opts = {}) {
+      this.attrs = new Map(Object.entries(opts.attrs || {}));
+      this.classes = new Set(opts.classes || []);
+      this.classList = { contains: (c) => this.classes.has(c) };
+      this.img = opts.img ?? null;
+      this.buttons = opts.buttons ?? [];
+      this.dialogs = opts.dialogs ?? [];
+    }
+    getAttribute(name) {
+      return this.attrs.get(name) ?? null;
+    }
+    hasAttribute(name) {
+      return this.attrs.has(name);
+    }
+    querySelector(sel) {
+      if (sel === 'img') return this.img;
+      if (sel === 'button') return this.buttons[0] ?? null;
+      return null;
+    }
+    querySelectorAll(sel) {
+      if (sel === 'button') return this.buttons;
+      if (sel === '[role="dialog"][aria-modal="true"]') return this.dialogs;
+      return [];
+    }
+  }
+
+  globalThis.HTMLElement = MockHtmlElement;
+  try {
+    const makeImg = (src, w, h) => ({
+      getAttribute: (k) => (k === 'src' ? src : null),
+      naturalWidth: w,
+      naturalHeight: h,
+      clientWidth: w,
+      clientHeight: h,
+    });
+
+    const ownDialog = new MockHtmlElement({
+      classes: ['p2a-dsh-modal-mask'],
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      img: makeImg('/a.png', 400, 300),
+      buttons: [{}],
+    });
+    const tinyAvatarDialog = new MockHtmlElement({
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      img: makeImg('/avatar.png', 24, 24),
+      buttons: [{}],
+    });
+    const realLightbox = new MockHtmlElement({
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      img: makeImg('/full.png', 800, 600),
+      buttons: [{}],
+    });
+
+    assert.equal(isDshImageLightboxNode(ownDialog), false);
+    assert.equal(isDshImageLightboxNode(tinyAvatarDialog), false);
+    assert.equal(isDshImageLightboxNode(realLightbox), true);
+
+    const mockDoc = new MockHtmlElement({
+      dialogs: [ownDialog, tinyAvatarDialog, realLightbox],
+    });
+    assert.equal(findDshImageLightbox(mockDoc), realLightbox);
+  } finally {
+    if (prevHtmlElement === undefined) {
+      delete globalThis.HTMLElement;
+    } else {
+      globalThis.HTMLElement = prevHtmlElement;
+    }
+  }
 });

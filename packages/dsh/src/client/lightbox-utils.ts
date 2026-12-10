@@ -54,6 +54,40 @@ export function clearImageDraft(key: string): void {
   if (key) imageDraftCache.delete(key);
 }
 
+/**
+ * Copy text to clipboard with textarea execCommand fallback for Electron / non-HTTPS localhost contexts.
+ */
+export async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function buildLiveImagePreviewMarkdown(
   meta: {
     sourceLabel?: string;
@@ -135,8 +169,30 @@ export function isDshImageLightboxNode(node: unknown): node is HTMLElement {
   if (!img || !img.getAttribute('src')) {
     return false;
   }
+  const maxDim = Math.max(
+    img.naturalWidth || 0,
+    img.clientWidth || 0,
+    img.naturalHeight || 0,
+    img.clientHeight || 0,
+  );
+  if (maxDim > 0 && maxDim < 48) {
+    return false;
+  }
   const buttons = node.querySelectorAll('button');
   return buttons.length >= 1;
+}
+
+/**
+ * Locate an active DSH image lightbox anywhere inside nested portal roots.
+ */
+export function findDshImageLightbox(root: ParentNode): HTMLElement | null {
+  const dialogs = root.querySelectorAll('[role="dialog"][aria-modal="true"]');
+  for (const dialog of Array.from(dialogs)) {
+    if (isDshImageLightboxNode(dialog)) {
+      return dialog;
+    }
+  }
+  return null;
 }
 
 export function extractLightboxImageInfo(dialog: HTMLElement): LightboxImageInfo | null {

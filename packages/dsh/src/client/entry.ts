@@ -1,5 +1,5 @@
 import { installLightboxEnhancer, openImageAnnotatorModal } from './lightbox-annotator';
-import { appendBatchToDraft, type LiveAnnotationDraftItem } from './lightbox-utils';
+import { appendBatchToDraft, copyTextSafe, type LiveAnnotationDraftItem } from './lightbox-utils';
 import stylesCss from './styles.css';
 
 const PLUGIN_ID = 'dsh-plugin-point2ai';
@@ -85,16 +85,6 @@ function ensureStyle(): void {
 function removeStyle(): void {
   if (typeof document === 'undefined') return;
   document.getElementById(STYLE_ID)?.remove();
-}
-
-async function copyTextSafe(text: string): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
