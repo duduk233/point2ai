@@ -1,0 +1,67 @@
+name: Publish dsh-plugin-point2ai
+
+on:
+  push:
+    tags:
+      - 'dsh-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: false
+        description: '仅演练打包与发布校验，不真正推送到 npm'
+
+concurrency:
+  group: publish-dsh
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Node 24 bundles npm >= 11.5.1 required for OIDC Trusted Publishing.
+      # Omit registry-url and NODE_AUTH_TOKEN so npm performs OIDC exchange cleanly.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, build, test, and verify
+        env:
+          POINT2AI_NO_CLIPBOARD: '1'
+        run: npm run check
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/dsh-v')
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("packages/dsh/package.json", "utf8"));
+            const expected = `dsh-v${pkg.version}`;
+            if (process.env.GITHUB_REF_NAME !== expected) {
+              console.error(`Tag ${process.env.GITHUB_REF_NAME} does not match ${expected}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Print npm CLI version
+        run: npm --version
+
+      - name: Dry-run npm publish
+        if: inputs.dry_run == true
+        run: npm publish -w dsh-plugin-point2ai --access public --dry-run
+
+      # Requires one-time initial package creation on npmjs.com + Trusted Publisher binding:
+      # Owner: duduk233 | Repository: point2ai | Workflow: publish-dsh.yml
+      - name: Publish dsh-plugin-point2ai to npm (OIDC)
+        if: inputs.dry_run != true
+        run: npm publish -w dsh-plugin-point2ai --access public --provenance

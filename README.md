@@ -1,169 +1,126 @@
+<div align="center">
+
 # point2ai
 
-跨技术栈原地 UI 批注工具——**「指哪打哪，图文解耦，多 AI 工具共享」**。
+**更 AI Native 的 UI 批注工具**
 
-- **统一本地工作台（`http://127.0.0.1:4242/`）**：Google Material 3 自适应深浅色工作台，提供 Web / 非 Web 双入口引导、最近批注时间线、无字原图与局部切片缩略图预览（可视化校验零烧录）、一键复制 Markdown 与一键标记完成。
-- **Web 采集端（Chrome / Edge MV3 扩展）**：不绑定 React / Vue / 原生 HTML，Shadow DOM 隔离的 M3 浮层，点选多元素原地写批注，自动提取 Selector、祖先路径、计算样式、局部 DOM 与可选源码线索（React Fiber / Vue / Svelte / Astro / `data-source`），默认附带隐藏浮层后的干净视口参考图（可随时取消勾选）。
-- **非 Web 采集端（桌面端 / 游戏 / 静态图）**：支持 macOS 系统截图（`point2ai capture`）、`Cmd+V` / `Ctrl+V` 贴图、拖拽本地图片进入轻量 M3 批注画布（`http://127.0.0.1:4242/annotate`）；支持多框选区与点选、原地输入批注、拖拽调整框体；**原图与局部切片像素零污染**（绝不把框线或文字烧录进图片像素）。
-- **本地统一分发中心 & 多 AI 无缝接入**：
-  - 数据统一落盘 `~/.point2ai/`（默认保留最近 50 批，原子写入，只读共享不冲突）。
-  - 提供 **MCP Server（stdio）**、**CLI（`point2ai`）** 与 **剪贴板 Markdown 自动同步兜底**，开箱兼容 Antigravity、OpenCode、Claude Code、Cursor、DeepSeek Harness 等纯文本与多模态模型。
+[为什么做](#为什么做) · [核心能力](#核心能力) · [快速开始](#快速开始) · [项目架构](#项目架构)
+
+</div>
 
 ---
 
-## 架构概览
+## 为什么做
 
-```text
-packages/
-├── protocol/       # 共享协议类型、请求校验与纯文本优先 Markdown 渲染器
-├── hub/            # 本地 HTTP Hub (127.0.0.1:4242)：M3 工作台 /、资产服务、原子存储、无字 PNG 裁剪
-├── mcp/            # 零外部依赖 MCP stdio Server
-├── cli/            # point2ai CLI (setup / start / stop / status / capture / annotate / latest / list / resolve / mcp)
-├── web-extension/  # Chrome / Edge MV3 Shadow DOM 拾取扩展
-├── annotator/      # 非 Web 干净多框批注画布（Google Material 3）
-├── macos-hotkey/   # macOS 原生 Swift 全局热键与状态栏小助手
-└── dsh/            # DeepSeek Harness 原生插件（内置工具 + 运行时 Skill + 输入框快捷入口）
-integrations/
-├── mcp-config.example.json
-└── point2ai-skill/SKILL.md
-```
+与 AI 协作修改 UI 时，靠文字描述「右上角第二个蓝色按钮往下一点」不仅繁琐，还极易词不达意；而传统截图标注把红框和文字烧录进图片像素，既挡住局部细节，又迫使模型靠视觉猜位置、靠 OCR 认字，既损失精度，也不兼容纯文本编码模型。
 
----
+**point2ai** 让「指哪」与「改什么」在原地一次完成——人在画面上直接点选或拖框并敲出修改指令，模型直接拿到精准代码线索 / 像素坐标与纯文本需求，不再反复猜位置。Web 端走**浏览器元素级拾取**，图片 / 非 Web 端走 **DeepSeek Harness 图片编辑器**。直接点选组件或拖框圈出界面区域、**就地写下修改指令**。
 
-## 3 步快速开始
+生成的结构化提示词产物可一键复制粘贴到任意 Agent / AI 软件（OpenCode、Claude Code、Cursor、Codex、DeepSeek Harness 等）使用。
 
-### 1. 安装并构建全部工作区
+## 核心能力
 
-```bash
-npm install
-npm run build
-```
+- **Web 端：浏览器元素级拾取（Chrome / Edge 扩展）** — 支持网页任意位置右键（**「框选 / 批注当前页面」** / **「批注此元素」**）或 `⌥⇧P` / `Alt+Shift+P` 唤起；默认 **框选（`B`）** 拖拽即可过滤冗余包装层、一次提取最多 **32** 个组件引用（带编号角标、双向悬停聚光与虚线外框），**点选（`P`）** 支持 **`↑ 父级`** 预览；输入可留空直接 **「仅引用」**，气泡支持四向避让与顶部拖拽，底栏直出 **清空** 与 **预览提示词**；**无需启动后端即可离线使用**，一键复制结构化提示词贴给任意 Agent。
+- **图片 / 非 Web 端：DeepSeek Harness 图片编辑器（`dsh-plugin-point2ai`）** — 在会话中点击任意图片打开灯箱时，底部自动出现 M3 浮标 **「框选批注」**（快捷键 `B` / `P`），直接原地画框或点选写意见、按 `Enter` 自动收起；左侧导航栏提供原生 **「批注记录」** 全页视图（**对话输入栏零入侵**），支持查看历史、继续编辑、一键 **填入输入框** 并自动切回当前会话，也支持 **预览与复制提示词** 贴给其他 Agent 软件。
+- **原图零涂鸦 · 图文彻底解耦** — 无论 Web 参考图、原图（`original.png`）还是局部切片（`crops/item-N.png`），像素均 100% 干净；Web 输出源码线索（React / Vue / Svelte / Astro / `data-source`）、选择器、局部 DOM 与计算样式，图片输出原图像素坐标与归一化百分比。所有端输出统一的文本优先 Markdown 产物，**复制即可直接粘贴进任意 Agent / 编码工具使用**。
+- **可选本地扩展生态** — 除开箱即用的浏览器扩展与 DSH 图片编辑器外，仓库亦提供本地 Hub（`127.0.0.1:4242`）、stdio MCP Server、CLI 与 macOS 全局截屏热键（`⌥⇧A`），供跨 AI 客户端共享批注的高级场景按需启用。
 
-### 2. 运行环境检查并生成本机接入配置
+## 快速开始
 
-```bash
-node packages/cli/dist/index.js setup
-```
+环境要求：**Node.js 20+**（DeepSeek Harness 插件与 CI 建议 **22+**）、**npm 10+**，按你的使用场景选择入口：
 
-`setup`（别名 `doctor`）会自动检查各包构建产物、`POINT2AI_HOME` 目录与 Hub 状态，并打印**当前机器真实路径**对应的 MCP JSON 配置、Chrome/Edge 扩展加载目录与快捷键。
+| 使用场景                      | 接入载体与触发方式                                          | 说明                                               |
+| ------------------------- | -------------------------------------------------- | ------------------------------------------------ |
+| **Web 页面（任意前端框架）**        | Chrome / Edge 扩展 · 右键菜单或 `⌥⇧P` / `Alt+Shift+P`     | 加载 `packages/web-extension/dist`（可离线直接使用）        |
+| **图片 / 非 Web（DSH 图片编辑器）** | DeepSeek Harness · 看图灯箱 **「框选批注」** / 左侧 **「批注记录」** | [packages/dsh/README.md](packages/dsh/README.md) |
 
-> 可选：将 CLI 挂载为全局命令：
-> ```bash
-> npm link --workspace=@point2ai/cli
-> ```
+<details>
 
-### 3. 后台启动本地 Hub 服务
+<summary>**1. DeepSeek Harness 图片编辑器（dsh-plugin-point2ai）**</summary>
 
-```bash
-node packages/cli/dist/index.js start --daemon
-# 或全局安装后：
-point2ai start --daemon
-```
+**方式一：通过 npm 包直接安装（推荐）**
 
-- 统一工作台：`http://127.0.0.1:4242/`
-- 图像批注画布：`http://127.0.0.1:4242/annotate`
-- 查看运行状态：`point2ai status`
-- 停止后台服务：`point2ai stop`
-
----
-
-## 采集端使用方式
-
-### A. Web 采集端（Chrome / Edge 扩展）
-
-1. 打开 `chrome://extensions/`（或 `edge://extensions/`），开启右上角 **开发者模式**。
-2. 点击 **加载已解压的扩展程序**，选择目录：`packages/web-extension/dist`（可通过 `point2ai setup` 复制绝对路径）。
-3. 在任意网页按快捷键（macOS 为 `Option+Shift+P`，Windows / Linux 为 `Alt+Shift+P`）或点击扩展图标 → **开启页面拾取**：
-   - 悬停高亮目标元素，点击放置 `#1`、`#2` 序号标记并原地输入修改指令（`⌘↵` / `Ctrl+Enter` 确认）。
-   - 底部悬浮栏默认勾选 **附带干净截图**（提交前自动隐藏浮层截取无标记网页图，敏感页面可取消勾选）。
-   - 点击 **提交** 发送至本地 Hub 并同步写入剪贴板；即使 Hub 未启动，也会自动复制纯文本结构化批注到剪贴板兜底。
-
-### B. 非 Web 采集端（桌面应用 / 游戏画面 / 静态图片）
-
-- **macOS 全局快捷键随时触发（推荐，任意前台应用/游戏无需切窗口）**：
-  ```bash
-  point2ai hotkey start           # 默认热键 Option+Shift+A (⌥⇧A)，带顶部状态栏图标
-  # 自定义热键示例：point2ai hotkey start --hotkey cmd+shift+s
-  point2ai hotkey status          # 查看运行状态
-  point2ai hotkey stop            # 停止全局热键
-  ```
-  在任意桌面应用或游戏画面直接按 **`Option+Shift+A`（`⌥⇧A`）** → 框选截屏后自动弹出独立精简批注窗口 → 写完 `⌘↵` 提交后自动写入 `~/.point2ai/` 与剪贴板并自动收起窗口回到原应用。
-- **macOS 终端手动截屏并打开独立批注窗口**：
-  ```bash
-  point2ai capture
-  ```
-- **直接批注本地图片**：
-  ```bash
-  point2ai annotate ./screenshot.png
-  ```
-- **直接在画布贴图 / 拖图**：访问工作台 `http://127.0.0.1:4242/` 或画布页 `http://127.0.0.1:4242/annotate`，直接 `Cmd+V` / `Ctrl+V` 粘贴截图或拖入图片，支持**框选（Box）**与**点选（Point）**多目标原地批注，提交后自动保存无字原图与无字局部切片。
-
----
-
-## 多 AI 工具接入
-
-### 1. MCP Server（Antigravity / OpenCode / Claude Code / Cursor）
-
-先运行 `node packages/cli/dist/index.js setup` 获取带本机真实路径的配置并粘贴，或参考 [integrations/mcp-config.example.json](integrations/mcp-config.example.json) 将 `<POINT2AI_REPO>` 替换为你的本地仓库绝对路径：
-
-```json
-{
-  "mcpServers": {
-    "point2ai": {
-      "command": "node",
-      "args": ["<POINT2AI_REPO>/packages/cli/dist/index.js", "mcp"]
-    }
-  }
-}
-```
-
-暴露工具：
-- `point2ai_get_latest`：非破坏性只读获取最新批注 Markdown（纯文本优先）
-- `point2ai_list_batches`：列出历史批注批次
-- `point2ai_get_batch`：按 ID 获取指定批次详情
-- `point2ai_get_image`：按需为多模态客户端返回干净原图或无字切片
-- `point2ai_resolve_batch`：处理完成后标记批次为 `resolved`
-
-### 2. CLI（DeepSeek Harness / 终端 Agent）
-
-```bash
-point2ai latest --only-open   # 输出最新未处理批注 Markdown
-point2ai list --limit 10      # 以对齐表格查看批注列表
-point2ai show <batchId>       # 查看指定批次详情
-point2ai resolve [batchId]    # 标记已处理
-```
-
-### 3. DeepSeek Harness 原生插件（`dsh-plugin-point2ai`）
-
-```bash
-# 安装到 dsh web profile 并启动
-dsh plugin --profile web add <POINT2AI_REPO>/packages/dsh
+```sh
+dsh plugin --profile web add dsh-plugin-point2ai
 dsh --profile web
 ```
 
-安装后提供：
-- **输入栏快捷入口「UI 批注」**：查看待处理批注与无字原图/切片缩略图，支持一键**截屏并批注**、**填入输入框**、**填入并发送**及**标记已完成**。
-- **自动启用全局热键与本地服务**：在 macOS 上打开 DeepSeek Harness 时自动在后台拉起本地 Hub (`127.0.0.1:4242`) 与全局截屏热键 (`⌥⇧A`)，可在「UI 批注」弹窗顶部随时切换启停。
-- **原生 Agent 工具与运行时 Skill**：自动向 Agent 注册 `point2ai_get_latest`、`point2ai_list_batches`、`point2ai_get_batch`、`point2ai_resolve_batch` 与 `point2ai` Skill。
+> Desktop 版可在应用的插件管理页直接搜索或输入 `dsh-plugin-point2ai` 安装（或填写本地 `./packages/dsh` 目录）。
 
-### 4. Agent Skill 与剪贴板兜底
+**方式二：从源码本地构建安装**
 
-- 可将 [integrations/point2ai-skill/SKILL.md](integrations/point2ai-skill/SKILL.md) 接入支持 Agent Skills 的客户端。
-- 每次提交批注也会自动同步结构化 Markdown 到系统剪贴板，未接入 MCP 或 CLI 的工具直接粘贴即可。
+```sh
+git clone https://github.com/duduk233/point2ai.git
+cd point2ai
+npm ci
+npm run build
+dsh plugin --profile web add ./packages/dsh
+dsh --profile web
+```
 
----
+</details>
 
-## 环境变量
+<details>
 
-| 变量 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `POINT2AI_HOME` | `~/.point2ai` | 批注 JSON、干净原图、切片与 `hub.pid` 存储目录 |
-| `POINT2AI_PORT` | `4242` | 本地 Hub 服务端口 |
-| `POINT2AI_MAX_BATCHES` | `50` | 自动保留的最近批注批次数 |
-| `POINT2AI_NO_CLIPBOARD` | 未设置 | 设为 `1` 时禁用自动写入系统剪贴板 |
+<summary>**2. Chrome / Edge 浏览器扩展（Web 元素级拾取）**</summary>
 
----
+```sh
+git clone https://github.com/duduk233/point2ai.git
+cd point2ai
+npm ci
+npm run build
+```
 
-## 开源许可
+1. 打开 `chrome://extensions/` 或 `edge://extensions/`，开启右上角 **开发者模式**。
+2. 点击 **加载已解压的扩展程序**，选择仓库内的 `packages/web-extension/dist` 目录（每次重构建后点击一次刷新即可）。
+3. 如需打成标准 `.zip` 发布包，可运行 `npm run pack -w @point2ai/web-extension`（输出至 `packages/web-extension/release/`）。
 
-本项目基于 [MIT License](LICENSE) 开源。欢迎通过 [CONTRIBUTING.md](CONTRIBUTING.md) 了解开发与贡献方式。
+</details>
+
+<details>
+
+<summary>**可选：本地 Hub、MCP 与 CLI（多 AI 客户端共享）**</summary>
+
+```sh
+# 挂载全局 `point2ai` 命令、查看本机接入配置并启动本地 Hub
+npm link --workspace=@point2ai/cli
+point2ai setup
+point2ai start --daemon
+```
+
+- **MCP Server（Antigravity / OpenCode / Claude Code / Cursor）**：参考 `point2ai setup` 输出或 [integrations/mcp-config.example.json](integrations/mcp-config.example.json)（暴露 `point2ai_get_latest`、`point2ai_list_batches`、`point2ai_get_batch`、`point2ai_get_image`、`point2ai_resolve_batch`）。
+- **macOS 全局截屏与独立画布**：运行 `point2ai hotkey start` 可用 `⌥⇧A` 随时截屏进入批注窗口，或直接访问 `http://127.0.0.1:4242/annotate`。
+
+</details>
+
+## 项目架构
+
+采用 npm Workspaces 组织，围&#x7ED5;**「协议解耦 + 双主入口采集 + 本地可选 Hub 分发」**&#x6784;建：
+
+```text
+point2ai/
+├── packages/
+│   ├── protocol/       共享判别联合类型、请求校验与文本优先 Markdown 格式化
+│   ├── web-extension/  Chrome / Edge MV3 浏览器元素级拾取扩展（Shadow DOM、框选/点选、离线双模）
+│   ├── dsh/            DeepSeek Harness 原生图片编辑器插件（dsh-plugin-point2ai）
+│   ├── hub/            本地 HTTP Hub (127.0.0.1:4242)、工作台、原子存储与无字 PNG 裁剪
+│   ├── annotator/      独立图像批注画布（/annotate）
+│   ├── mcp/            零外部依赖 stdio MCP Server
+│   ├── macos-hotkey/   macOS 原生 Swift 全局热键（⌥⇧A）与状态栏助手
+│   └── cli/            point2ai 命令行工具与守护进程管理
+├── integrations/       MCP 客户端配置示例
+└── scripts/            仓库发布清单与洁净校验（verify.mjs）
+```
+
+常用开发与发布校验命令：
+
+```sh
+npm run check                                   # 全工作区构建、类型检查、单元测试与发布清单校验
+npm run dev -w dsh-plugin-point2ai              # 监听构建 DeepSeek Harness 插件
+npm run pack -w @point2ai/web-extension         # 打包 Chrome / Edge 扩展 release .zip
+npm run clean                                   # 清理 dist/、dist-test/ 与 tsbuildinfo
+```
+
+环境变量支持 `POINT2AI_HOME`（默认 `~/.point2ai`）、`POINT2AI_PORT`（默认 `4242`）、`POINT2AI_MAX_BATCHES`（默认 `50`）与 `POINT2AI_NO_CLIPBOARD=1`。
+
+欢迎阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解模块边界与提交流程。本项目基于 [MIT License](LICENSE) 开源。

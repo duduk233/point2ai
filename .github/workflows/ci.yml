@@ -21,13 +21,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
       - name: Build all workspaces
         run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
 
       - name: Run tests
         env:
           POINT2AI_NO_CLIPBOARD: '1'
         run: npm test
+
+      - name: Verify release manifest
+        run: npm run verify
