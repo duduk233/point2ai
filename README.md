@@ -20,7 +20,8 @@ packages/
 ├── mcp/            # 零外部依赖 MCP stdio Server
 ├── cli/            # point2ai CLI (setup / start / stop / status / capture / annotate / latest / list / resolve / mcp)
 ├── web-extension/  # Chrome / Edge MV3 Shadow DOM 拾取扩展
-└── annotator/      # 非 Web 干净多框批注画布（Google Material 3）
+├── annotator/      # 非 Web 干净多框批注画布（Google Material 3）
+└── dsh/            # DeepSeek Harness 原生插件（内置工具 + 运行时 Skill + 输入框快捷入口）
 integrations/
 ├── mcp-config.example.json
 └── point2ai-skill/SKILL.md
@@ -123,7 +124,19 @@ point2ai show <batchId>       # 查看指定批次详情
 point2ai resolve [batchId]    # 标记已处理
 ```
 
-### 3. Agent Skill 与剪贴板兜底
+### 3. DeepSeek Harness 原生插件（`dsh-plugin-point2ai`）
+
+```bash
+# 安装到 dsh web profile 并启动
+dsh plugin --profile web add <POINT2AI_REPO>/packages/dsh
+dsh --profile web
+```
+
+安装后提供：
+- **输入栏快捷入口「UI 批注」**：查看待处理批注与无字原图/切片缩略图，支持一键**截屏并批注**、**填入输入框**、**填入并发送**及**标记已完成**。
+- **原生 Agent 工具与运行时 Skill**：自动向 Agent 注册 `point2ai_get_latest`、`point2ai_list_batches`、`point2ai_get_batch`、`point2ai_resolve_batch` 与 `point2ai` Skill，并在后台自动确保本地 Hub (`127.0.0.1:4242`) 就绪。
+
+### 4. Agent Skill 与剪贴板兜底
 
 - 可将 [integrations/point2ai-skill/SKILL.md](integrations/point2ai-skill/SKILL.md) 接入支持 Agent Skills 的客户端。
 - 每次提交批注也会自动同步结构化 Markdown 到系统剪贴板，未接入 MCP 或 CLI 的工具直接粘贴即可。

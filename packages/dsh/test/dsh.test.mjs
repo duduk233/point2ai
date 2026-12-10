@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { BatchStore, encodePng } from '@point2ai/hub';
+
+const REAL_DSH_TOOLS =
+  '/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tools/lib/index.js';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@deepseek-ai/dsh-tools') {
+      if (existsSync(REAL_DSH_TOOLS)) {
+        return { shortCircuit: true, url: pathToFileURL(REAL_DSH_TOOLS).href };
+      }
+      return {
+        shortCircuit: true,
+        url: 'data:text/javascript,export function defineTool(opts){return opts;}',
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { createDshHandler, registerPoint2aiTools } = await import('../dist/index.js');
+const { apply: applySkill, SKILL_NAME } = await import('../dist/skill.js');
+
+function makeMockRes() {
+  let statusCode = 200;
+  const headers = {};
+  const chunks = [];
+  const res = new Writable({
+    write(chunk, _enc, cb) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      cb();
+    },
+  });
+  res.statusCode = 200;
+  Object.defineProperty(res, 'statusCode', {
+    get: () => statusCode,
+    set: (v) => {
+      statusCode = v;
+    },
+  });
+  res.setHeader = (k, v) => {
+    headers[String(k).toLowerCase()] = String(v);
+  };
+  res.headersSent = false;
+  return {
+    res,
+    get status() {
+      return statusCode;
+    },
+    headers,
+    get body() {
+      return Buffer.concat(chunks);
+    },
+  };
+}
+
+test('dsh skill registers point2ai runtime skill', () => {
+  const registered = [];
+  applySkill({
+    skills: {
+      register(entry) {
+        registered.push(entry);
+      },
+    },
+  });
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].name, SKILL_NAME);
+  assert.match(registered[0].content, /point2ai_get_latest/);
+});
+
+test('dsh host tools and webServer API routes serve batches, clean PNG assets, and block traversal', async () => {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'point2ai-dsh-test-'));
+  try {
+    const store = new BatchStore({ homeDir, maxBatches: 10 });
+    const png = encodePng(12, 12, 2, new Uint8Array(12 * 12 * 3).fill(180));
+    const saved = await store.saveBatch({
+      mode: 'image',
+      context: { source: 'capture', sourceLabel: 'dsh-test.png', width: 12, height: 12 },
+      items: [
+        {
+          note: '按钮边距太窄',
+          target: {
+            kind: 'image',
+            shape: 'box',
+            px: { x: 2, y: 2, w: 6, h: 6 },
+            norm: { x: 0.16, y: 0.16, w: 0.5, h: 0.5 },
+          },
+        },
+      ],
+      originalImageBase64: png.toString('base64'),
+    });
+
+    const tools = [];
+    registerPoint2aiTools({ tools: { register: (t) => tools.push(t) } }, store);
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['point2ai_get_latest', 'point2ai_list_batches', 'point2ai_get_batch', 'point2ai_resolve_batch'],
+    );
+
+    const latestRes = await tools[0].execute({ onlyOpen: true }, {});
+    assert.equal(latestRes.found, true);
+    assert.match(latestRes.markdown, /按钮边距太窄/);
+
+    const handler = createDshHandler({ store, hubPort: 14299 });
+
+    // GET /point2ai/api/batches
+    const listReq = Readable.from([]);
+    listReq.method = 'GET';
+    listReq.url = '/point2ai/api/batches';
+    const listMock = makeMockRes();
+    await handler(listReq, listMock.res);
+    assert.equal(listMock.status, 200);
+    const listJson = JSON.parse(listMock.body.toString('utf8'));
+    assert.equal(listJson.batches.length, 1);
+    assert.equal(listJson.openCount, 1);
+    assert.ok(listJson.batches[0].assets.originalUrl);
+    assert.equal(listJson.batches[0].assets.cropUrls.length, 1);
+
+    // GET clean crop PNG
+    const cropReq = Readable.from([]);
+    cropReq.method = 'GET';
+    cropReq.url = listJson.batches[0].assets.cropUrls[0];
+    const cropMock = makeMockRes();
+    await handler(cropReq, cropMock.res);
+    assert.equal(cropMock.status, 200);
+    assert.equal(cropMock.headers['content-type'], 'image/png');
+    assert.equal(cropMock.body.subarray(0, 4).toString('hex'), '89504e47');
+
+    // Traversal guard
+    const evilReq = Readable.from([]);
+    evilReq.method = 'GET';
+    evilReq.url = `/point2ai/api/batches/${saved.batch.id}/assets/..%2F..%2Findex.json`;
+    const evilMock = makeMockRes();
+    await handler(evilReq, evilMock.res);
+    assert.equal(evilMock.status, 400);
+
+    // Resolve via tool
+    const resolved = await tools[3].execute({ id: saved.batch.id }, {});
+    assert.equal(resolved.resolved, true);
+    assert.equal(resolved.status, 'resolved');
+  } finally {
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});
