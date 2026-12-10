@@ -29,7 +29,13 @@ registerHooks({
 
 const { createDshHandler, registerPoint2aiTools } = await import('../dist/index.js');
 const { apply: applySkill, SKILL_NAME } = await import('../dist/skill.js');
-const { appendBatchToDraft } = await import('../src/client/lightbox-utils.ts');
+const {
+  appendBatchToDraft,
+  buildLiveImagePreviewMarkdown,
+  clearImageDraft,
+  getImageDraft,
+  saveImageDraft,
+} = await import('../src/client/lightbox-utils.ts');
 
 function makeMockRes() {
   let statusCode = 200;
@@ -208,4 +214,32 @@ test('appendBatchToDraft appends cleanly to non-empty composer drafts', () => {
     appendBatchToDraft('请帮我修改这个弹窗：  ', '## [point2ai]'),
     '请帮我修改这个弹窗：\n\n## [point2ai]',
   );
+});
+
+test('buildLiveImagePreviewMarkdown renders structured live preview and draft cache persists per image', () => {
+  const md = buildLiveImagePreviewMarkdown(
+    { sourceLabel: 'preview.png', width: 800, height: 600 },
+    [
+      {
+        id: 'a1',
+        shape: 'box',
+        px: { x: 100, y: 200, w: 80, h: 40 },
+        note: '按钮圆角改成 20px',
+      },
+      {
+        id: 'a2',
+        shape: 'point',
+        px: { x: 400, y: 300, w: 0, h: 0 },
+        note: '',
+      },
+    ],
+  );
+  assert.match(md, /### #1 按钮圆角改成 20px/);
+  assert.match(md, /px\(x:100, y:200, w:80, h:40\)/);
+  assert.doesNotMatch(md, /### #2/);
+
+  saveImageDraft('img://1', [{ id: 'a1', shape: 'box', px: { x: 1, y: 2, w: 3, h: 4 }, note: 'test' }]);
+  assert.equal(getImageDraft('img://1').length, 1);
+  clearImageDraft('img://1');
+  assert.equal(getImageDraft('img://1').length, 0);
 });

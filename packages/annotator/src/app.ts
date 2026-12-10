@@ -1,4 +1,5 @@
 import {
+  formatBatchMarkdown,
   normalizeRect,
   type AnnotationBatch,
   type ImageContext,
@@ -344,6 +345,9 @@ async function loadImageFromDataUrl(
   state.undoStack = [];
   state.selectedId = null;
   state.popoverOpenForId = null;
+  state.lastMarkdown = '';
+  state.lastBatchId = '';
+  state.lastBatch = null;
   state.activeDrag = { kind: 'none' };
   state.isFitMode = true;
 
@@ -471,9 +475,12 @@ function syncRailForViewport(reason: 'boot' | 'image-loaded' | 'resize'): void {
   if (!state.hasImage) {
     state.railCollapsed = true;
   } else if (reason === 'image-loaded') {
-    state.railCollapsed = isNarrow ? !state.userOpenedRailInNarrow : false;
+    // Keep rail collapsed by default so user starts drawing directly without sidebar clutter
+    state.railCollapsed = true;
   } else if (reason === 'resize' && isNarrow !== state.lastIsNarrow) {
-    state.railCollapsed = isNarrow;
+    if (isNarrow) {
+      state.railCollapsed = true;
+    }
     if (!isNarrow) {
       state.userOpenedRailInNarrow = false;
     }
@@ -495,6 +502,9 @@ function updateImageDependentControls(): void {
   el.zoomFit.classList.toggle('is-active', state.hasImage && state.isFitMode);
   el.btnClearAll.disabled = disabled || state.items.length === 0;
   el.btnClearAll.hidden = disabled || state.items.length === 0;
+
+  const readyCount = state.items.filter((it) => it.note.trim().length > 0).length;
+  el.btnToggleMd.hidden = !(state.hasImage && readyCount > 0) && !state.lastMarkdown;
 }
 
 function updateSubmitState(): void {
@@ -1215,7 +1225,7 @@ function setPreviewTab(tab: PreviewTab): void {
   el.mdPreviewContent.hidden = isSummary;
 }
 
-function renderPreviewSummary(batch: AnnotationBatch | null): void {
+function renderPreviewSummary(batch: AnnotationBatch | null, isCommitted = true): void {
   if (!batch) {
     el.mdSummaryPanel.replaceChildren();
     return;
@@ -1233,7 +1243,9 @@ function renderPreviewSummary(batch: AnnotationBatch | null): void {
 
   const zeroBurnTag = document.createElement('span');
   zeroBurnTag.className = 'summary-zero-burn-tag';
-  zeroBurnTag.textContent = '原图对照 · 100% 干净无涂鸦';
+  zeroBurnTag.textContent = isCommitted
+    ? '原图对照 · 100% 干净无涂鸦'
+    : '实时预览 · 提交后保存无涂鸦原图与切片';
 
   const imgCtx = batch.context as ImageContext;
   const dimsLabel = document.createElement('span');
@@ -1242,16 +1254,19 @@ function renderPreviewSummary(batch: AnnotationBatch | null): void {
 
   origHead.append(zeroBurnTag, dimsLabel);
 
-  const origImg = document.createElement('img');
-  origImg.className = 'summary-original-thumb';
-  origImg.src = `/api/batches/${encodedBatchId}/assets/original.png`;
-  origImg.alt = '无标注原图预览';
-  origImg.loading = 'lazy';
-  origImg.addEventListener('error', () => {
-    origImg.hidden = true;
-  });
-
-  origCard.append(origHead, origImg);
+  if (isCommitted) {
+    const origImg = document.createElement('img');
+    origImg.className = 'summary-original-thumb';
+    origImg.src = `/api/batches/${encodedBatchId}/assets/original.png`;
+    origImg.alt = '无标注原图预览';
+    origImg.loading = 'lazy';
+    origImg.addEventListener('error', () => {
+      origImg.hidden = true;
+    });
+    origCard.append(origHead, origImg);
+  } else {
+    origCard.append(origHead);
+  }
   fragment.appendChild(origCard);
 
   const list = document.createElement('div');
@@ -1290,7 +1305,7 @@ function renderPreviewSummary(batch: AnnotationBatch | null): void {
     main.append(head, noteEl);
     card.appendChild(main);
 
-    if (target.shape === 'box') {
+    if (isCommitted && target.shape === 'box') {
       const cropImg = document.createElement('img');
       cropImg.className = 'summary-crop-thumb';
       cropImg.src = `/api/batches/${encodedBatchId}/assets/crops/item-${itemIndex}.png`;
@@ -1316,14 +1331,67 @@ function cancelQuickClose(): void {
   }
 }
 
+function buildLiveAnnotatorPreview(): { batch: AnnotationBatch; markdown: string } | null {
+  const ready = state.items.filter((it) => it.note.trim().length > 0);
+  if (ready.length === 0 || !state.hasImage) return null;
+  const now = new Date().toISOString();
+  const batch: AnnotationBatch = {
+    id: '待提交预览',
+    version: 1,
+    mode: 'image',
+    status: 'open',
+    createdAt: now,
+    updatedAt: now,
+    context: {
+      source: state.source,
+      sourceLabel: state.sourceLabel,
+      width: state.naturalWidth,
+      height: state.naturalHeight,
+      originalImagePath: '（提交后自动保存无涂鸦原图 ~/.point2ai/assets/.../original.png）',
+    },
+    items: ready.map((item, idx) => ({
+      id: item.id,
+      index: idx + 1,
+      note: item.note.trim(),
+      target: {
+        kind: 'image',
+        shape: item.shape,
+        px: item.px,
+        norm: normalizeRect(item.px, state.naturalWidth, state.naturalHeight),
+        cropPath:
+          item.shape === 'box'
+            ? `（提交后自动生成无字局部切片 crops/item-${idx + 1}.png）`
+            : undefined,
+      },
+      createdAt: now,
+    })),
+    summary: `${ready.length} annotation(s)`,
+  };
+  return { batch, markdown: formatBatchMarkdown(batch) };
+}
+
 function openMarkdownDialog(): void {
-  if (!state.lastMarkdown) return;
   cancelQuickClose();
-  const count = state.lastBatch?.items.length ?? state.items.length;
-  el.mdDialogMeta.textContent = `共 ${count} 条批注 · 仅保存坐标与文字，原图未做任何涂鸦`;
-  el.mdPreviewContent.textContent = state.lastMarkdown;
-  renderPreviewSummary(state.lastBatch);
-  setPreviewTab('summary');
+  if (state.lastBatch && state.lastMarkdown) {
+    const count = state.lastBatch.items.length;
+    el.mdDialogMeta.textContent = `共 ${count} 条批注 · 仅保存坐标与文字，原图未做任何涂鸦`;
+    el.mdPreviewContent.textContent = state.lastMarkdown;
+    renderPreviewSummary(state.lastBatch, true);
+    setPreviewTab('summary');
+    el.mdDialogBackdrop.hidden = false;
+    return;
+  }
+
+  const live = buildLiveAnnotatorPreview();
+  if (!live) {
+    showSnackbar('请先完成至少一条批注再预览');
+    return;
+  }
+  state.lastMarkdown = live.markdown;
+  el.mdDialogMeta.textContent = `实时预览 (${live.batch.items.length} 条) · 可先复制提示词，提交后将保存干净原图与切片`;
+  el.mdPreviewContent.textContent = live.markdown;
+  renderPreviewSummary(live.batch, false);
+  setPreviewTab('markdown');
   el.mdDialogBackdrop.hidden = false;
 }
 

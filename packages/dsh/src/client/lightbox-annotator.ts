@@ -1,6 +1,5 @@
 import { normalizeRect, type RectPx, type SubmitImageBatchRequest } from '@point2ai/protocol';
 import {
-  clamp,
   clampPointToImage,
   computePopoverPosition,
   fitImageToViewport,
@@ -17,14 +16,28 @@ import {
   type ViewportTransform,
 } from '../../../annotator/src/geometry';
 import {
+  buildLiveImagePreviewMarkdown,
+  clearImageDraft,
   extractLightboxImageInfo,
+  getImageDraft,
   isDshImageLightboxNode,
-  type LightboxImageInfo,
+  saveImageDraft,
+  type LiveAnnotationDraftItem,
 } from './lightbox-utils';
 
 export interface LightboxComposerBridge {
   deliver: (markdown: string, sendNow: boolean) => boolean;
   onBatchSubmitted?: () => void;
+}
+
+export interface OpenImageAnnotatorOptions {
+  src: string;
+  alt: string;
+  draftKey?: string;
+  initialItems?: LiveAnnotationDraftItem[];
+  bridge: LightboxComposerBridge;
+  onSubmitted?: (markdown: string, sendNow: boolean) => void;
+  onClosed?: () => void;
 }
 
 interface LocalItem {
@@ -63,7 +76,20 @@ function formatCoords(shape: 'box' | 'point', px: RectPx): string {
   return shape === 'point' ? `px(${px.x}, ${px.y})` : `px(${px.x}, ${px.y}, ${px.w}, ${px.h})`;
 }
 
-async function extractCleanPngBase64(img: HTMLImageElement, src: string): Promise<{ base64: string; width: number; height: number }> {
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function extractCleanPngBase64(
+  img: HTMLImageElement,
+  src: string,
+): Promise<{ base64: string; width: number; height: number }> {
   const width = img.naturalWidth || img.width || 1;
   const height = img.naturalHeight || img.height || 1;
 
@@ -89,7 +115,6 @@ async function extractCleanPngBase64(img: HTMLImageElement, src: string): Promis
   try {
     return { base64: canvasToBase64(img, width, height), width, height };
   } catch {
-    // Fallback if img element is tainted by cross-origin headers
     const res = await fetch(src);
     if (!res.ok) throw new Error(`读取图片失败 (HTTP ${res.status})`);
     const blob = await res.blob();
@@ -118,13 +143,22 @@ class InLightboxAnnotatorSession {
   private readonly popoverTextarea: HTMLTextAreaElement;
   private readonly metaBadge: HTMLSpanElement;
   private readonly zoomBadge: HTMLButtonElement;
+  private readonly listToggleBtn: HTMLButtonElement;
+  private readonly listDropdown: HTMLDivElement;
   private readonly btnUndo: HTMLButtonElement;
-  private readonly btnClear: HTMLButtonElement;
+  private readonly btnPreview: HTMLButtonElement;
+  private readonly btnCopy: HTMLButtonElement;
   private readonly btnFill: HTMLButtonElement;
   private readonly btnSend: HTMLButtonElement;
   private readonly boxBtn: HTMLButtonElement;
   private readonly pointBtn: HTMLButtonElement;
+  private readonly hintsEl: HTMLDivElement;
   private readonly snackbar: HTMLDivElement;
+  private readonly previewBackdrop: HTMLDivElement;
+  private readonly previewCode: HTMLPreElement;
+  private readonly previewSummaryList: HTMLDivElement;
+  private readonly previewTabPrompt: HTMLButtonElement;
+  private readonly previewTabSummary: HTMLButtonElement;
 
   private naturalWidth: number;
   private naturalHeight: number;
@@ -134,6 +168,8 @@ class InLightboxAnnotatorSession {
   private undoStack: LocalItem[][] = [];
   private selectedId: string | null = null;
   private popoverOpenForId: string | null = null;
+  private suppressNextClick = false;
+  private listOpen = false;
   private editingOriginalNote = '';
   private activeDrag: ActiveDrag = { kind: 'none' };
   private spacePressed = false;
@@ -142,12 +178,31 @@ class InLightboxAnnotatorSession {
   private disposed = false;
 
   constructor(
-    private readonly info: LightboxImageInfo,
-    private readonly bridge: LightboxComposerBridge,
-    private readonly onClosed: () => void,
+    private readonly options: OpenImageAnnotatorOptions,
+    initialTool: 'box' | 'point' = 'box',
+    naturalSizeHint?: { width: number; height: number },
   ) {
-    this.naturalWidth = info.img.naturalWidth || info.img.width || 800;
-    this.naturalHeight = info.img.naturalHeight || info.img.height || 600;
+    this.naturalWidth = naturalSizeHint?.width || 800;
+    this.naturalHeight = naturalSizeHint?.height || 600;
+    this.tool = initialTool;
+
+    if (options.initialItems && options.initialItems.length > 0) {
+      this.items = options.initialItems.map((it) => ({
+        id: it.id || createItemId(),
+        shape: it.shape,
+        px: { ...it.px },
+        note: it.note,
+        isNewDraft: false,
+      }));
+    } else if (options.draftKey) {
+      this.items = getImageDraft(options.draftKey).map((it) => ({
+        id: it.id,
+        shape: it.shape,
+        px: { ...it.px },
+        note: it.note,
+        isNewDraft: false,
+      }));
+    }
 
     this.root = document.createElement('div');
     this.root.className = 'p2a-lb-root p2a-dsh-theme';
@@ -156,43 +211,54 @@ class InLightboxAnnotatorSession {
     this.root.setAttribute('aria-modal', 'true');
     this.root.setAttribute('aria-label', 'point2ai 图片原地批注');
 
-    const topBar = document.createElement('header');
-    topBar.className = 'p2a-lb-topbar';
+    // Floating Google M3 Pill Islands Bar
+    const topDock = document.createElement('header');
+    topDock.className = 'p2a-lb-pill-dock';
 
-    const leftGroup = document.createElement('div');
-    leftGroup.className = 'p2a-lb-group';
-    const title = document.createElement('span');
-    title.className = 'p2a-lb-brand';
-    title.textContent = 'point2ai · 图片原地批注';
+    // Left island: back + image meta + zero-burn chip
+    const leftIsland = document.createElement('div');
+    leftIsland.className = 'p2a-lb-island';
+
+    const btnBack = document.createElement('button');
+    btnBack.type = 'button';
+    btnBack.className = 'p2a-dsh-btn';
+    btnBack.textContent = '← 返回';
+    btnBack.addEventListener('click', () => this.destroy());
+
     this.metaBadge = document.createElement('span');
     this.metaBadge.className = 'p2a-lb-pill';
     this.metaBadge.textContent = `${this.naturalWidth}×${this.naturalHeight}`;
+
     const cleanBadge = document.createElement('span');
     cleanBadge.className = 'p2a-lb-pill is-clean';
     cleanBadge.textContent = '原图零涂鸦';
-    leftGroup.append(title, this.metaBadge, cleanBadge);
 
-    const centerGroup = document.createElement('div');
-    centerGroup.className = 'p2a-lb-group';
+    leftIsland.append(btnBack, this.metaBadge, cleanBadge);
+
+    // Center island: Box/Point + Zoom + Collapsed Item List Chip + Undo
+    const centerIsland = document.createElement('div');
+    centerIsland.className = 'p2a-lb-island';
 
     const seg = document.createElement('div');
     seg.className = 'p2a-lb-seg';
     this.boxBtn = document.createElement('button');
     this.boxBtn.type = 'button';
-    this.boxBtn.className = 'p2a-lb-seg-btn is-active';
-    this.boxBtn.textContent = '框选 Box';
+    this.boxBtn.className = `p2a-lb-seg-btn${this.tool === 'box' ? ' is-active' : ''}`;
+    this.boxBtn.textContent = '框选';
+    this.boxBtn.title = '框选区域 (B)';
     this.boxBtn.addEventListener('click', () => this.setTool('box'));
 
     this.pointBtn = document.createElement('button');
     this.pointBtn.type = 'button';
-    this.pointBtn.className = 'p2a-lb-seg-btn';
-    this.pointBtn.textContent = '点选 Point';
+    this.pointBtn.className = `p2a-lb-seg-btn${this.tool === 'point' ? ' is-active' : ''}`;
+    this.pointBtn.textContent = '点选';
+    this.pointBtn.title = '点选坐标 (P)';
     this.pointBtn.addEventListener('click', () => this.setTool('point'));
     seg.append(this.boxBtn, this.pointBtn);
 
     const zoomOut = document.createElement('button');
     zoomOut.type = 'button';
-    zoomOut.className = 'p2a-dsh-btn';
+    zoomOut.className = 'p2a-dsh-btn p2a-lb-icon-btn';
     zoomOut.textContent = '−';
     zoomOut.title = '缩小';
     zoomOut.addEventListener('click', () => this.zoomBy(0.8));
@@ -206,10 +272,29 @@ class InLightboxAnnotatorSession {
 
     const zoomIn = document.createElement('button');
     zoomIn.type = 'button';
-    zoomIn.className = 'p2a-dsh-btn';
+    zoomIn.className = 'p2a-dsh-btn p2a-lb-icon-btn';
     zoomIn.textContent = '+';
     zoomIn.title = '放大';
     zoomIn.addEventListener('click', () => this.zoomBy(1.25));
+
+    const listAnchor = document.createElement('div');
+    listAnchor.className = 'p2a-lb-list-anchor';
+    this.listToggleBtn = document.createElement('button');
+    this.listToggleBtn.type = 'button';
+    this.listToggleBtn.className = 'p2a-dsh-btn';
+    this.listToggleBtn.setAttribute('aria-expanded', 'false');
+    this.listToggleBtn.textContent = '已标 0 条 ▾';
+    this.listToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleListDropdown();
+    });
+
+    this.listDropdown = document.createElement('div');
+    this.listDropdown.className = 'p2a-lb-list-dropdown';
+    this.listDropdown.hidden = true;
+    this.listDropdown.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.listDropdown.addEventListener('mousedown', (e) => e.stopPropagation());
+    listAnchor.append(this.listToggleBtn, this.listDropdown);
 
     this.btnUndo = document.createElement('button');
     this.btnUndo.type = 'button';
@@ -218,23 +303,26 @@ class InLightboxAnnotatorSession {
     this.btnUndo.disabled = true;
     this.btnUndo.addEventListener('click', () => this.undo());
 
-    this.btnClear = document.createElement('button');
-    this.btnClear.type = 'button';
-    this.btnClear.className = 'p2a-dsh-btn';
-    this.btnClear.textContent = '清空';
-    this.btnClear.disabled = true;
-    this.btnClear.addEventListener('click', () => this.clearAll());
+    centerIsland.append(seg, zoomOut, this.zoomBadge, zoomIn, listAnchor, this.btnUndo);
 
-    centerGroup.append(seg, zoomOut, this.zoomBadge, zoomIn, this.btnUndo, this.btnClear);
+    // Right island: Preview Prompt + Copy + Fill + Send
+    const rightIsland = document.createElement('div');
+    rightIsland.className = 'p2a-lb-island';
 
-    const rightGroup = document.createElement('div');
-    rightGroup.className = 'p2a-lb-group';
+    this.btnPreview = document.createElement('button');
+    this.btnPreview.type = 'button';
+    this.btnPreview.className = 'p2a-dsh-btn p2a-dsh-btn-tonal';
+    this.btnPreview.textContent = '预览提示词';
+    this.btnPreview.disabled = true;
+    this.btnPreview.addEventListener('click', () => this.openPreviewDialog());
 
-    const btnCancel = document.createElement('button');
-    btnCancel.type = 'button';
-    btnCancel.className = 'p2a-dsh-btn';
-    btnCancel.textContent = '返回预览';
-    btnCancel.addEventListener('click', () => this.destroy());
+    this.btnCopy = document.createElement('button');
+    this.btnCopy.type = 'button';
+    this.btnCopy.className = 'p2a-dsh-btn';
+    this.btnCopy.textContent = '复制';
+    this.btnCopy.title = '直接复制当前提示词到剪贴板';
+    this.btnCopy.disabled = true;
+    this.btnCopy.addEventListener('click', () => void this.copyLivePrompt());
 
     this.btnFill = document.createElement('button');
     this.btnFill.type = 'button';
@@ -246,23 +334,25 @@ class InLightboxAnnotatorSession {
     this.btnSend = document.createElement('button');
     this.btnSend.type = 'button';
     this.btnSend.className = 'p2a-dsh-btn p2a-dsh-btn-tonal';
-    this.btnSend.textContent = '填入并发送';
+    this.btnSend.textContent = '发送';
     this.btnSend.disabled = true;
     this.btnSend.addEventListener('click', () => void this.submit(true));
 
-    rightGroup.append(btnCancel, this.btnFill, this.btnSend);
-    topBar.append(leftGroup, centerGroup, rightGroup);
+    rightIsland.append(this.btnPreview, this.btnCopy, this.btnFill, this.btnSend);
+    topDock.append(leftIsland, centerIsland, rightIsland);
 
+    // Canvas viewport
     this.viewport = document.createElement('div');
     this.viewport.className = 'p2a-lb-viewport';
+    this.viewport.dataset.tool = this.tool;
 
     this.stageTransform = document.createElement('div');
     this.stageTransform.className = 'p2a-lb-transform';
 
     this.imgEl = document.createElement('img');
     this.imgEl.className = 'p2a-lb-image';
-    this.imgEl.src = info.src;
-    this.imgEl.alt = info.alt;
+    this.imgEl.src = options.src;
+    this.imgEl.alt = options.alt;
     this.imgEl.draggable = false;
     this.imgEl.addEventListener('load', () => {
       if (this.imgEl.naturalWidth > 0) {
@@ -277,6 +367,7 @@ class InLightboxAnnotatorSession {
     this.overlayLayer = document.createElement('div');
     this.overlayLayer.className = 'p2a-lb-overlay';
 
+    // Collapsed-by-default floating popover (only shown when drawing new or clicking existing box/pin)
     this.popover = document.createElement('div');
     this.popover.className = 'p2a-lb-popover';
     this.popover.hidden = true;
@@ -320,7 +411,7 @@ class InLightboxAnnotatorSession {
     popFooter.className = 'p2a-lb-pop-footer';
     const popHint = document.createElement('span');
     popHint.className = 'p2a-lb-pop-hint';
-    popHint.textContent = 'Enter 确认 · Esc 取消';
+    popHint.textContent = 'Enter 确认并收起 · Esc 取消';
 
     const popActions = document.createElement('div');
     popActions.className = 'p2a-lb-pop-actions';
@@ -341,24 +432,115 @@ class InLightboxAnnotatorSession {
     popFooter.append(popHint, popActions);
     this.popover.append(popHead, this.popoverTextarea, popFooter);
 
-    const hints = document.createElement('div');
-    hints.className = 'p2a-lb-hints';
-    hints.textContent = `拖拽框选或点击坐标 · Space+拖拽平移 · 滚轮缩放 · ${SUBMIT_SHORTCUT} 提交并填入输入框`;
+    // Gentle bottom hint pill (auto-hides once items exist)
+    this.hintsEl = document.createElement('div');
+    this.hintsEl.className = 'p2a-lb-hints';
+    this.hintsEl.textContent = '直接在图片上拖拽框选区域 · 点击已有标注可重新编辑 · Space+拖拽平移';
 
     this.snackbar = document.createElement('div');
     this.snackbar.className = 'p2a-lb-snackbar';
     this.snackbar.hidden = true;
 
+    // Live Prompt Preview Modal Sheet
+    this.previewBackdrop = document.createElement('div');
+    this.previewBackdrop.className = 'p2a-lb-preview-backdrop';
+    this.previewBackdrop.hidden = true;
+    this.previewBackdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.previewBackdrop.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.previewBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.previewBackdrop) this.closePreviewDialog();
+    });
+
+    const previewCard = document.createElement('div');
+    previewCard.className = 'p2a-lb-preview-card';
+    previewCard.setAttribute('role', 'dialog');
+    previewCard.setAttribute('aria-modal', 'true');
+    previewCard.setAttribute('aria-label', '预览 AI 提示词');
+
+    const prevHead = document.createElement('div');
+    prevHead.className = 'p2a-dsh-header';
+    const prevTitleWrap = document.createElement('div');
+    const prevTitle = document.createElement('h3');
+    prevTitle.className = 'p2a-dsh-title';
+    prevTitle.textContent = '预览发给 AI 的提示词';
+    const prevSub = document.createElement('div');
+    prevSub.className = 'p2a-dsh-subtitle';
+    prevSub.textContent = '定位坐标与纯文本指令已解耦，原图保持 100% 干净';
+    prevTitleWrap.append(prevTitle, prevSub);
+
+    const prevSeg = document.createElement('div');
+    prevSeg.className = 'p2a-lb-seg';
+    this.previewTabPrompt = document.createElement('button');
+    this.previewTabPrompt.type = 'button';
+    this.previewTabPrompt.className = 'p2a-lb-seg-btn is-active';
+    this.previewTabPrompt.textContent = 'AI 提示词';
+    this.previewTabPrompt.addEventListener('click', () => this.switchPreviewTab('prompt'));
+
+    this.previewTabSummary = document.createElement('button');
+    this.previewTabSummary.type = 'button';
+    this.previewTabSummary.className = 'p2a-lb-seg-btn';
+    this.previewTabSummary.textContent = '批注核对';
+    this.previewTabSummary.addEventListener('click', () => this.switchPreviewTab('summary'));
+    prevSeg.append(this.previewTabPrompt, this.previewTabSummary);
+
+    prevHead.append(prevTitleWrap, prevSeg);
+
+    const prevBody = document.createElement('div');
+    prevBody.className = 'p2a-lb-preview-body';
+    this.previewCode = document.createElement('pre');
+    this.previewCode.className = 'p2a-lb-preview-code';
+    this.previewSummaryList = document.createElement('div');
+    this.previewSummaryList.className = 'p2a-lb-preview-list';
+    this.previewSummaryList.hidden = true;
+    prevBody.append(this.previewCode, this.previewSummaryList);
+
+    const prevFooter = document.createElement('div');
+    prevFooter.className = 'p2a-lb-preview-footer';
+    const prevBack = document.createElement('button');
+    prevBack.type = 'button';
+    prevBack.className = 'p2a-dsh-btn';
+    prevBack.textContent = '继续标注';
+    prevBack.addEventListener('click', () => this.closePreviewDialog());
+
+    const prevCopy = document.createElement('button');
+    prevCopy.type = 'button';
+    prevCopy.className = 'p2a-dsh-btn';
+    prevCopy.textContent = '复制提示词';
+    prevCopy.addEventListener('click', () => void this.copyLivePrompt());
+
+    const prevFill = document.createElement('button');
+    prevFill.type = 'button';
+    prevFill.className = 'p2a-dsh-btn p2a-dsh-btn-primary';
+    prevFill.textContent = '填入输入框';
+    prevFill.addEventListener('click', () => {
+      this.closePreviewDialog();
+      void this.submit(false);
+    });
+
+    const prevSend = document.createElement('button');
+    prevSend.type = 'button';
+    prevSend.className = 'p2a-dsh-btn p2a-dsh-btn-tonal';
+    prevSend.textContent = '填入并发送';
+    prevSend.addEventListener('click', () => {
+      this.closePreviewDialog();
+      void this.submit(true);
+    });
+
+    prevFooter.append(prevBack, prevCopy, prevFill, prevSend);
+    previewCard.append(prevHead, prevBody, prevFooter);
+    this.previewBackdrop.appendChild(previewCard);
+
     this.viewport.append(
       this.stageTransform,
       this.overlayLayer,
       this.popover,
-      hints,
+      this.hintsEl,
       this.snackbar,
     );
-    this.root.append(topBar, this.viewport);
+    this.root.append(topDock, this.viewport, this.previewBackdrop);
     document.body.appendChild(this.root);
 
+    this.updateActionsState();
     this.bindEvents();
     requestAnimationFrame(() => {
       if (!this.disposed) this.fitToViewport();
@@ -367,6 +549,16 @@ class InLightboxAnnotatorSession {
 
   private readonly onKeyDownCapture = (e: KeyboardEvent): void => {
     if (this.disposed) return;
+
+    if (!this.previewBackdrop.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.closePreviewDialog();
+      }
+      return;
+    }
+
     if (e.key === ' ') {
       const target = e.target;
       if (!(target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement)) {
@@ -377,7 +569,9 @@ class InLightboxAnnotatorSession {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (this.popoverOpenForId) {
+      if (this.listOpen) {
+        this.toggleListDropdown(false);
+      } else if (this.popoverOpenForId) {
         this.cancelPopover();
       } else {
         this.destroy();
@@ -398,6 +592,19 @@ class InLightboxAnnotatorSession {
         this.undo();
       }
       return;
+    }
+    if (!this.popoverOpenForId && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const target = e.target;
+      if (!(target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement)) {
+        if (e.key.toLowerCase() === 'b') {
+          this.setTool('box');
+          return;
+        }
+        if (e.key.toLowerCase() === 'p') {
+          this.setTool('point');
+          return;
+        }
+      }
     }
     if ((e.key === 'Backspace' || e.key === 'Delete') && !this.popoverOpenForId && this.selectedId) {
       const target = e.target;
@@ -426,6 +633,27 @@ class InLightboxAnnotatorSession {
     window.addEventListener('resize', this.onResize);
 
     this.viewport.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
+    this.viewport.addEventListener('pointercancel', (e) => {
+      try {
+        if (this.viewport.hasPointerCapture(e.pointerId)) {
+          this.viewport.releasePointerCapture(e.pointerId);
+        }
+      } catch {}
+      this.activeDrag = { kind: 'none' };
+    });
+    this.overlayLayer.addEventListener('click', (e) => {
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
+      }
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target || target.closest('.p2a-lb-handle')) return;
+      const el = target.closest<HTMLElement>('.p2a-lb-box, .p2a-lb-point');
+      if (el?.dataset.id) {
+        e.stopPropagation();
+        this.openPopover(el.dataset.id);
+      }
+    });
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
 
@@ -451,6 +679,7 @@ class InLightboxAnnotatorSession {
 
   destroy(): void {
     if (this.disposed) return;
+    this.persistDraft();
     this.disposed = true;
     window.removeEventListener('keydown', this.onKeyDownCapture, true);
     window.removeEventListener('keyup', this.onKeyUpCapture, true);
@@ -461,7 +690,21 @@ class InLightboxAnnotatorSession {
       window.clearTimeout(this.snackbarTimer);
     }
     this.root.remove();
-    this.onClosed();
+    this.options.onClosed?.();
+  }
+
+  private persistDraft(): void {
+    if (!this.options.draftKey) return;
+    const confirmed = this.items.filter((it) => it.note.trim().length > 0);
+    saveImageDraft(
+      this.options.draftKey,
+      confirmed.map((it) => ({
+        id: it.id,
+        shape: it.shape,
+        px: it.px,
+        note: it.note.trim(),
+      })),
+    );
   }
 
   private setTool(tool: 'box' | 'point'): void {
@@ -477,7 +720,7 @@ class InLightboxAnnotatorSession {
     this.transform = fitImageToViewport(
       { width: this.naturalWidth, height: this.naturalHeight },
       { width: rect.width, height: rect.height },
-      44,
+      56,
     );
     this.applyTransform();
   }
@@ -526,6 +769,7 @@ class InLightboxAnnotatorSession {
     this.selectedId = this.items[this.items.length - 1]?.id ?? null;
     this.popoverOpenForId = null;
     this.popover.hidden = true;
+    this.persistDraft();
     this.updateActionsState();
     this.renderOverlay();
   }
@@ -537,6 +781,8 @@ class InLightboxAnnotatorSession {
     this.selectedId = null;
     this.popoverOpenForId = null;
     this.popover.hidden = true;
+    this.toggleListDropdown(false);
+    this.persistDraft();
     this.updateActionsState();
     this.renderOverlay();
   }
@@ -554,6 +800,7 @@ class InLightboxAnnotatorSession {
       this.popoverOpenForId = null;
       this.popover.hidden = true;
     }
+    this.persistDraft();
     this.updateActionsState();
     this.renderOverlay();
   }
@@ -564,14 +811,107 @@ class InLightboxAnnotatorSession {
     }
   }
 
+  private getEffectiveItemsForPrompt(): LiveAnnotationDraftItem[] {
+    const result: LiveAnnotationDraftItem[] = [];
+    for (const item of this.items) {
+      const note =
+        this.popoverOpenForId === item.id
+          ? this.popoverTextarea.value.trim() || item.note.trim()
+          : item.note.trim();
+      if (note) {
+        result.push({
+          id: item.id,
+          shape: item.shape,
+          px: item.px,
+          note,
+        });
+      }
+    }
+    return result;
+  }
+
   private updateActionsState(): void {
     const count = this.items.length;
+    const effectiveCount = this.getEffectiveItemsForPrompt().length;
     this.btnUndo.disabled = this.undoStack.length === 0;
-    this.btnClear.disabled = count === 0;
+    this.btnPreview.disabled = effectiveCount === 0 || this.isSubmitting;
+    this.btnCopy.disabled = effectiveCount === 0 || this.isSubmitting;
     this.btnFill.disabled = count === 0 || this.isSubmitting;
     this.btnSend.disabled = count === 0 || this.isSubmitting;
+    this.listToggleBtn.textContent = `已标 ${count} 条 ${this.listOpen ? '▴' : '▾'}`;
     this.btnFill.textContent =
       count > 0 ? `填入输入框 (${count}) ${SUBMIT_SHORTCUT}` : `填入输入框 (${SUBMIT_SHORTCUT})`;
+    this.hintsEl.hidden = count > 0;
+    if (this.listOpen) {
+      this.renderListDropdown();
+    }
+  }
+
+  private toggleListDropdown(force?: boolean): void {
+    const next = force ?? !this.listOpen;
+    this.listOpen = next;
+    this.listDropdown.hidden = !next;
+    this.listToggleBtn.setAttribute('aria-expanded', String(next));
+    this.listToggleBtn.textContent = `已标 ${this.items.length} 条 ${next ? '▴' : '▾'}`;
+    if (next) {
+      this.renderListDropdown();
+    }
+  }
+
+  private renderListDropdown(): void {
+    if (this.items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'p2a-lb-drop-empty';
+      empty.textContent = '暂无批注，在图片上框选即可添加';
+      this.listDropdown.replaceChildren(empty);
+      return;
+    }
+
+    const head = document.createElement('div');
+    head.className = 'p2a-lb-drop-head';
+    const title = document.createElement('span');
+    title.textContent = `全部批注 (${this.items.length})`;
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'p2a-lb-del';
+    clearBtn.textContent = '清空';
+    clearBtn.addEventListener('click', () => this.clearAll());
+    head.append(title, clearBtn);
+
+    const rows = this.items.map((item, idx) => {
+      const row = document.createElement('div');
+      row.className = `p2a-lb-drop-row${item.id === this.selectedId ? ' is-selected' : ''}`;
+      const infoBtn = document.createElement('button');
+      infoBtn.type = 'button';
+      infoBtn.className = 'p2a-lb-drop-main';
+      infoBtn.addEventListener('click', () => {
+        this.toggleListDropdown(false);
+        this.openPopover(item.id);
+      });
+
+      const badge = document.createElement('span');
+      badge.className = 'p2a-lb-pop-idx';
+      badge.textContent = `#${idx + 1}`;
+      const note = document.createElement('span');
+      note.className = 'p2a-lb-drop-note';
+      note.textContent = item.note.trim() || '(点击补充说明)';
+      infoBtn.append(badge, note);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'p2a-lb-drop-del';
+      delBtn.textContent = '✕';
+      delBtn.title = '删除此条';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.deleteItem(item.id);
+      });
+
+      row.append(infoBtn, delBtn);
+      return row;
+    });
+
+    this.listDropdown.replaceChildren(head, ...rows);
   }
 
   private openPopover(id: string): void {
@@ -611,6 +951,7 @@ class InLightboxAnnotatorSession {
     item.isNewDraft = false;
     this.popoverOpenForId = null;
     this.popover.hidden = true;
+    this.persistDraft();
     this.updateActionsState();
     this.renderOverlay();
   }
@@ -639,6 +980,7 @@ class InLightboxAnnotatorSession {
     if (text) {
       item.note = text;
       item.isNewDraft = false;
+      this.persistDraft();
     } else if (item.isNewDraft) {
       this.deleteItem(id);
       return;
@@ -671,16 +1013,103 @@ class InLightboxAnnotatorSession {
         height: this.popover.offsetHeight || 176,
       },
       viewportSize: { width: vpRect.width, height: vpRect.height },
-      margin: 12,
+      margin: 16,
       gap: 14,
     });
     this.popover.style.left = `${Math.round(pos.x)}px`;
     this.popover.style.top = `${Math.round(pos.y)}px`;
   }
 
+  private switchPreviewTab(tab: 'prompt' | 'summary'): void {
+    const isPrompt = tab === 'prompt';
+    this.previewTabPrompt.classList.toggle('is-active', isPrompt);
+    this.previewTabSummary.classList.toggle('is-active', !isPrompt);
+    this.previewCode.hidden = !isPrompt;
+    this.previewSummaryList.hidden = isPrompt;
+  }
+
+  private openPreviewDialog(): void {
+    this.commitOrDiscardOpenPopover();
+    const effective = this.getEffectiveItemsForPrompt();
+    if (effective.length === 0) {
+      this.showSnackbar('请先完成至少一条批注再预览');
+      return;
+    }
+    const md = buildLiveImagePreviewMarkdown(
+      {
+        sourceLabel: this.options.alt,
+        width: this.naturalWidth,
+        height: this.naturalHeight,
+      },
+      effective,
+    );
+    this.previewCode.textContent = md;
+
+    const rows = effective.map((it, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'p2a-lb-preview-item';
+      row.addEventListener('click', () => {
+        this.closePreviewDialog();
+        this.openPopover(it.id);
+      });
+
+      const head = document.createElement('div');
+      head.className = 'p2a-lb-preview-item-head';
+      const badge = document.createElement('span');
+      badge.className = 'p2a-lb-pop-idx';
+      badge.textContent = `#${idx + 1}`;
+      const coords = document.createElement('span');
+      coords.className = 'p2a-lb-pop-coords';
+      coords.textContent = `${it.shape === 'box' ? '框选' : '点选'} · ${formatCoords(it.shape, it.px)}`;
+      const editHint = document.createElement('span');
+      editHint.className = 'p2a-lb-preview-edit';
+      editHint.textContent = '点击修改';
+      head.append(badge, coords, editHint);
+
+      const note = document.createElement('div');
+      note.className = 'p2a-lb-preview-note';
+      note.textContent = it.note;
+
+      row.append(head, note);
+      return row;
+    });
+    this.previewSummaryList.replaceChildren(...rows);
+    this.switchPreviewTab('prompt');
+    this.previewBackdrop.hidden = false;
+  }
+
+  private closePreviewDialog(): void {
+    this.previewBackdrop.hidden = true;
+  }
+
+  private async copyLivePrompt(): Promise<void> {
+    this.commitOrDiscardOpenPopover();
+    const effective = this.getEffectiveItemsForPrompt();
+    if (effective.length === 0) {
+      this.showSnackbar('暂无可复制的批注内容');
+      return;
+    }
+    const md = buildLiveImagePreviewMarkdown(
+      {
+        sourceLabel: this.options.alt,
+        width: this.naturalWidth,
+        height: this.naturalHeight,
+      },
+      effective,
+    );
+    const copied = await copyTextSafe(md);
+    this.showSnackbar(
+      copied ? '已复制完整提示词到剪贴板' : '浏览器限制剪贴板写入，请点击「预览提示词」手动复制',
+    );
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (this.disposed) return;
     if (e.target instanceof Element && e.target.closest('.p2a-lb-popover')) return;
+    if (this.listOpen) {
+      this.toggleListDropdown(false);
+    }
 
     if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
       e.preventDefault();
@@ -690,13 +1119,16 @@ class InLightboxAnnotatorSession {
         startPanX: this.transform.panX,
         startPanY: this.transform.panY,
       };
+      try {
+        this.viewport.setPointerCapture(e.pointerId);
+      } catch {}
       return;
     }
     if (e.button !== 0) return;
 
+    const target = e.target instanceof HTMLElement ? e.target : null;
     this.commitOrDiscardOpenPopover();
 
-    const target = e.target instanceof HTMLElement ? e.target : null;
     const handleEl = target?.closest<HTMLElement>('.p2a-lb-handle');
     const vpPt = this.clientToViewport(e.clientX, e.clientY);
     const imgPt = screenToImage(vpPt, this.transform);
@@ -713,6 +1145,9 @@ class InLightboxAnnotatorSession {
           startImg: imgPt,
           initialRect: { ...item.px },
         };
+        try {
+          this.viewport.setPointerCapture(e.pointerId);
+        } catch {}
         this.renderOverlay();
         return;
       }
@@ -732,7 +1167,9 @@ class InLightboxAnnotatorSession {
           initialRect: { ...item.px },
           moved: false,
         };
-        this.renderOverlay();
+        try {
+          this.viewport.setPointerCapture(e.pointerId);
+        } catch {}
         return;
       }
     }
@@ -751,7 +1188,9 @@ class InLightboxAnnotatorSession {
           initialRect: { ...item.px },
           moved: false,
         };
-        this.renderOverlay();
+        try {
+          this.viewport.setPointerCapture(e.pointerId);
+        } catch {}
         return;
       }
     }
@@ -776,6 +1215,9 @@ class InLightboxAnnotatorSession {
 
     e.preventDefault();
     this.activeDrag = { kind: 'draw-box', startImg: imgPt, currentImg: imgPt };
+    try {
+      this.viewport.setPointerCapture(e.pointerId);
+    } catch {}
   }
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
@@ -804,18 +1246,20 @@ class InLightboxAnnotatorSession {
     if (!item) return;
 
     if (drag.kind === 'move-box') {
-      if (Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
         drag.moved = true;
       }
+      if (!drag.moved) return;
       item.px = moveRect(drag.initialRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, this.bounds());
       this.renderOverlay();
       return;
     }
 
     if (drag.kind === 'move-point') {
-      if (Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
         drag.moved = true;
       }
+      if (!drag.moved) return;
       const moved = movePoint(drag.initialRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, this.bounds());
       item.px = { x: moved.x, y: moved.y, w: 0, h: 0 };
       this.renderOverlay();
@@ -836,6 +1280,11 @@ class InLightboxAnnotatorSession {
   };
 
   private readonly handlePointerUp = (e: PointerEvent): void => {
+    try {
+      if (this.viewport.hasPointerCapture(e.pointerId)) {
+        this.viewport.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
     const drag = this.activeDrag;
     if (drag.kind === 'none') return;
     this.activeDrag = { kind: 'none' };
@@ -861,8 +1310,22 @@ class InLightboxAnnotatorSession {
       return;
     }
 
-    if ((drag.kind === 'move-box' || drag.kind === 'move-point') && !drag.moved) {
-      this.openPopover(drag.id);
+    if (drag.kind === 'move-box' || drag.kind === 'move-point') {
+      this.suppressNextClick = true;
+      window.setTimeout(() => {
+        this.suppressNextClick = false;
+      }, 0);
+      if (!drag.moved) {
+        this.openPopover(drag.id);
+      } else {
+        this.persistDraft();
+        this.renderOverlay();
+      }
+      return;
+    }
+
+    if (drag.kind === 'resize-box') {
+      this.persistDraft();
     }
   };
 
@@ -872,6 +1335,7 @@ class InLightboxAnnotatorSession {
     this.items.forEach((item, idx) => {
       const displayIdx = idx + 1;
       const isSelected = item.id === this.selectedId;
+      const showHoverNote = this.popoverOpenForId !== item.id && item.note.trim().length > 0;
       const tl = imageToScreen({ x: item.px.x, y: item.px.y }, this.transform);
 
       if (item.shape === 'box') {
@@ -887,6 +1351,13 @@ class InLightboxAnnotatorSession {
         badge.className = 'p2a-lb-badge';
         badge.textContent = `#${displayIdx}`;
         box.appendChild(badge);
+
+        if (showHoverNote) {
+          const tip = document.createElement('span');
+          tip.className = 'p2a-lb-hover-note';
+          tip.textContent = item.note.trim();
+          box.appendChild(tip);
+        }
 
         if (isSelected) {
           const pill = document.createElement('span');
@@ -914,6 +1385,13 @@ class InLightboxAnnotatorSession {
         dot.className = 'p2a-lb-point-dot';
         dot.textContent = `#${displayIdx}`;
         pt.appendChild(dot);
+
+        if (showHoverNote) {
+          const tip = document.createElement('span');
+          tip.className = 'p2a-lb-hover-note';
+          tip.textContent = item.note.trim();
+          pt.appendChild(tip);
+        }
 
         if (isSelected) {
           const pill = document.createElement('span');
@@ -986,12 +1464,12 @@ class InLightboxAnnotatorSession {
     this.isSubmitting = true;
     this.updateActionsState();
     try {
-      const clean = await extractCleanPngBase64(this.imgEl, this.info.src);
+      const clean = await extractCleanPngBase64(this.imgEl, this.options.src);
       const payload: SubmitImageBatchRequest = {
         mode: 'image',
         context: {
           source: 'file',
-          sourceLabel: this.info.alt || 'chat-image.png',
+          sourceLabel: this.options.alt || 'chat-image.png',
           width: clean.width,
           height: clean.height,
           dpr: window.devicePixelRatio || 1,
@@ -1018,14 +1496,19 @@ class InLightboxAnnotatorSession {
         throw new Error(data.error || `提交失败 (HTTP ${res.status})`);
       }
 
-      const delivered = this.bridge.deliver(data.markdown, sendNow);
-      this.bridge.onBatchSubmitted?.();
+      if (this.options.draftKey) {
+        clearImageDraft(this.options.draftKey);
+      }
+      this.persistDraft();
+
+      const delivered = this.options.bridge.deliver(data.markdown, sendNow);
+      this.options.bridge.onBatchSubmitted?.();
+      this.options.onSubmitted?.(data.markdown, sendNow);
 
       if (delivered) {
         this.destroy();
-        this.info.closeBtn?.click();
       } else {
-        await navigator.clipboard?.writeText?.(data.markdown).catch(() => undefined);
+        await copyTextSafe(data.markdown);
         this.showSnackbar('已保存批注并写入剪贴板，可直接粘贴到会话输入框');
       }
     } catch (err) {
@@ -1037,19 +1520,80 @@ class InLightboxAnnotatorSession {
   }
 }
 
+export function openImageAnnotatorModal(options: OpenImageAnnotatorOptions): () => void {
+  const session = new InLightboxAnnotatorSession(options);
+  return () => session.destroy();
+}
+
 export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
     return () => undefined;
   }
 
   let activeLightbox: HTMLElement | null = null;
-  let triggerPill: HTMLButtonElement | null = null;
+  let triggerDock: HTMLDivElement | null = null;
+  let triggerBtn: HTMLButtonElement | null = null;
   let activeSession: InLightboxAnnotatorSession | null = null;
 
   const removeTrigger = () => {
-    if (triggerPill) {
-      triggerPill.remove();
-      triggerPill = null;
+    if (triggerDock) {
+      triggerDock.remove();
+      triggerDock = null;
+      triggerBtn = null;
+    }
+  };
+
+  const updateTriggerLabel = (src: string) => {
+    if (!triggerBtn) return;
+    const draftCount = getImageDraft(src).length;
+    const labelSpan = triggerBtn.querySelector('.p2a-lb-trigger-label');
+    if (labelSpan) {
+      labelSpan.textContent = draftCount > 0 ? `继续批注 (${draftCount})` : '框选批注';
+    }
+  };
+
+  const launchAnnotator = (match: HTMLElement, tool: 'box' | 'point' = 'box') => {
+    const latestInfo = extractLightboxImageInfo(match);
+    if (!latestInfo || activeSession) return;
+    if (triggerDock) triggerDock.hidden = true;
+    activeSession = new InLightboxAnnotatorSession(
+      {
+        src: latestInfo.src,
+        alt: latestInfo.alt,
+        draftKey: latestInfo.src,
+        bridge,
+        onSubmitted: () => {
+          latestInfo.closeBtn?.click();
+        },
+        onClosed: () => {
+          activeSession = null;
+          if (triggerDock && activeLightbox && document.body.contains(activeLightbox)) {
+            updateTriggerLabel(latestInfo.src);
+            triggerDock.hidden = false;
+          }
+        },
+      },
+      tool,
+      {
+        width: latestInfo.img.naturalWidth || latestInfo.img.width || 800,
+        height: latestInfo.img.naturalHeight || latestInfo.img.height || 600,
+      },
+    );
+  };
+
+  const onLightboxShortcut = (e: KeyboardEvent) => {
+    if (!activeLightbox || activeSession || e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target;
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
+    const lower = e.key.toLowerCase();
+    if (lower === 'b') {
+      e.preventDefault();
+      e.stopPropagation();
+      launchAnnotator(activeLightbox, 'box');
+    } else if (lower === 'p') {
+      e.preventDefault();
+      e.stopPropagation();
+      launchAnnotator(activeLightbox, 'point');
     }
   };
 
@@ -1071,40 +1615,49 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     if (!info) return;
 
     activeLightbox = match;
+    const dock = document.createElement('div');
+    dock.className = 'p2a-lb-trigger-dock p2a-dsh-theme';
+    dock.setAttribute('data-p2a-lightbox-trigger', '1');
+
     const pill = document.createElement('button');
     pill.type = 'button';
-    pill.className = 'p2a-lb-trigger p2a-dsh-theme';
-    pill.setAttribute('data-p2a-lightbox-trigger', '1');
-    pill.title = '在原图上框选并填写文字指令（不污染原图，坐标与文字直接填入输入框）';
+    pill.className = 'p2a-lb-trigger';
+    pill.title = '在原图上框选并填写文字指令（原图保持干净，坐标与文字直填输入框）';
+
+    const draftCount = getImageDraft(info.src).length;
+    const labelText = draftCount > 0 ? `继续批注 (${draftCount})` : '框选批注';
     pill.innerHTML =
-      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
-      '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke="currentColor" stroke-width="2"/>' +
-      '<circle cx="12" cy="12" r="2.6" fill="currentColor"/>' +
-      '</svg><span>✦ 框选批注</span>';
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke="currentColor" stroke-width="2.1"/>' +
+      '<circle cx="12" cy="12" r="2.7" fill="currentColor"/>' +
+      '<path d="M12 6.5v2M12 15.5v2M6.5 12h2M15.5 12h2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+      '</svg>' +
+      `<span class="p2a-lb-trigger-label">${labelText}</span>` +
+      '<span class="p2a-lb-trigger-kbd">B</span>';
+
+    const subHint = document.createElement('div');
+    subHint.className = 'p2a-lb-trigger-hint';
+    subHint.textContent = '拖拽画框或按 B / P 标记，不涂鸦原图';
 
     pill.addEventListener('mousedown', (e) => e.stopPropagation());
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
-      const latestInfo = extractLightboxImageInfo(match);
-      if (!latestInfo || activeSession) return;
-      pill.hidden = true;
-      activeSession = new InLightboxAnnotatorSession(latestInfo, bridge, () => {
-        activeSession = null;
-        if (triggerPill && activeLightbox && document.body.contains(activeLightbox)) {
-          triggerPill.hidden = false;
-        }
-      });
+      launchAnnotator(match, 'box');
     });
 
-    document.body.appendChild(pill);
-    triggerPill = pill;
+    dock.append(pill, subHint);
+    document.body.appendChild(dock);
+    triggerDock = dock;
+    triggerBtn = pill;
   };
 
+  window.addEventListener('keydown', onLightboxShortcut, false);
   const observer = new MutationObserver(() => syncWithDom());
   observer.observe(document.body, { childList: true });
   syncWithDom();
 
   return () => {
+    window.removeEventListener('keydown', onLightboxShortcut, false);
     observer.disconnect();
     removeTrigger();
     activeSession?.destroy();
