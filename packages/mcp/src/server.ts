@@ -6,9 +6,6 @@ import {
   formatBatchMarkdown,
   type AnnotationMode,
   type BatchStatus,
-  type ImageContext,
-  type ImageTarget,
-  type WebContext,
 } from '@point2ai/protocol';
 
 const PROTOCOL_VERSION = '2024-11-05';
@@ -285,21 +282,15 @@ async function callTool(
             content: [{ type: 'text', text: `Item #${itemIndex} not found in batch ${batchId}` }],
           };
         }
-        if (item.target.kind === 'image') {
-          const imgTarget = item.target as ImageTarget;
-          if (imgTarget.cropPath) {
-            imagePath = imgTarget.cropPath;
-            kindLabel = `crop #${itemIndex}`;
-          }
+        if (item.target.kind === 'image' && item.target.cropPath) {
+          imagePath = item.target.cropPath;
+          kindLabel = `crop #${itemIndex}`;
         }
       }
 
       if (!imagePath) {
-        if (batch.mode === 'image') {
-          imagePath = (batch.context as ImageContext).originalImagePath;
-        } else {
-          imagePath = (batch.context as WebContext).cleanScreenshotPath;
-        }
+        imagePath =
+          batch.mode === 'image' ? batch.context.originalImagePath : batch.context.cleanScreenshotPath;
       }
 
       if (!imagePath) {

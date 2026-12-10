@@ -1,10 +1,9 @@
 import {
   formatBatchMarkdown,
   normalizeRect,
+  toDraftBatch,
   type AnnotationBatch,
-  type ImageContext,
   type ImageSourceKind,
-  type ImageTarget,
   type RectPx,
   type SubmitBatchResponse,
   type SubmitImageBatchRequest,
@@ -1226,7 +1225,7 @@ function setPreviewTab(tab: PreviewTab): void {
 }
 
 function renderPreviewSummary(batch: AnnotationBatch | null, isCommitted = true): void {
-  if (!batch) {
+  if (!batch || batch.mode !== 'image') {
     el.mdSummaryPanel.replaceChildren();
     return;
   }
@@ -1247,10 +1246,9 @@ function renderPreviewSummary(batch: AnnotationBatch | null, isCommitted = true)
     ? '原图对照 · 100% 干净无涂鸦'
     : '实时预览 · 提交后保存无涂鸦原图与切片';
 
-  const imgCtx = batch.context as ImageContext;
   const dimsLabel = document.createElement('span');
   dimsLabel.className = 'summary-item-coords';
-  dimsLabel.textContent = `${imgCtx.width}×${imgCtx.height}`;
+  dimsLabel.textContent = `${batch.context.width}×${batch.context.height}`;
 
   origHead.append(zeroBurnTag, dimsLabel);
 
@@ -1287,7 +1285,7 @@ function renderPreviewSummary(batch: AnnotationBatch | null, isCommitted = true)
     indexBadge.className = 'rail-item-index';
     indexBadge.textContent = `#${itemIndex}`;
 
-    const target = item.target as ImageTarget;
+    const target = item.target;
     const kindBadge = document.createElement('span');
     kindBadge.className = 'summary-item-kind';
     kindBadge.textContent = target.shape === 'box' ? '框选区域' : '精准坐标点';
@@ -1334,40 +1332,17 @@ function cancelQuickClose(): void {
 function buildLiveAnnotatorPreview(): { batch: AnnotationBatch; markdown: string } | null {
   const ready = state.items.filter((it) => it.note.trim().length > 0);
   if (ready.length === 0 || !state.hasImage) return null;
-  const now = new Date().toISOString();
-  const batch: AnnotationBatch = {
-    id: '待提交预览',
-    version: 1,
+  const batch = toDraftBatch({
     mode: 'image',
-    status: 'open',
-    createdAt: now,
-    updatedAt: now,
     context: {
       source: state.source,
       sourceLabel: state.sourceLabel,
       width: state.naturalWidth,
       height: state.naturalHeight,
-      originalImagePath: '（提交后自动保存无涂鸦原图 ~/.point2ai/assets/.../original.png）',
     },
-    items: ready.map((item, idx) => ({
-      id: item.id,
-      index: idx + 1,
-      note: item.note.trim(),
-      target: {
-        kind: 'image',
-        shape: item.shape,
-        px: item.px,
-        norm: normalizeRect(item.px, state.naturalWidth, state.naturalHeight),
-        cropPath:
-          item.shape === 'box'
-            ? `（提交后自动生成无字局部切片 crops/item-${idx + 1}.png）`
-            : undefined,
-      },
-      createdAt: now,
-    })),
-    summary: `${ready.length} annotation(s)`,
-  };
-  return { batch, markdown: formatBatchMarkdown(batch) };
+    items: ready,
+  });
+  return { batch, markdown: formatBatchMarkdown(batch, { draft: 'preview' }) };
 }
 
 function openMarkdownDialog(): void {

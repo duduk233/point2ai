@@ -1,9 +1,4 @@
-import {
-  formatBatchMarkdown,
-  normalizeRect,
-  type AnnotationBatch,
-  type RectPx,
-} from '@point2ai/protocol';
+import { formatBatchMarkdown, toDraftBatch, type RectPx } from '@point2ai/protocol';
 
 export interface LightboxImageInfo {
   dialog: HTMLElement;
@@ -98,49 +93,23 @@ export function buildLiveImagePreviewMarkdown(
   },
   items: readonly LiveAnnotationDraftItem[],
 ): string {
-  const w = Math.max(1, Math.round(meta.width));
-  const h = Math.max(1, Math.round(meta.height));
-  const now = new Date().toISOString();
   const validItems = items.filter((it) => it.note.trim().length > 0);
   if (validItems.length === 0) {
     return '';
   }
 
-  const batch: AnnotationBatch = {
-    id: meta.batchId || '待提交预览',
-    version: 1,
+  const batch = toDraftBatch({
     mode: 'image',
-    status: 'open',
-    createdAt: now,
-    updatedAt: now,
     context: {
       source: 'file',
       sourceLabel: meta.sourceLabel || 'image.png',
-      width: w,
-      height: h,
-      originalImagePath:
-        meta.originalImagePath || '（提交后自动保存无涂鸦原图 ~/.point2ai/assets/.../original.png）',
+      width: meta.width,
+      height: meta.height,
     },
-    items: validItems.map((it, idx) => ({
-      id: it.id,
-      index: idx + 1,
-      note: it.note.trim(),
-      target: {
-        kind: 'image',
-        shape: it.shape,
-        px: it.px,
-        norm: normalizeRect(it.px, w, h),
-        cropPath:
-          it.shape === 'box'
-            ? `（提交后自动生成无字局部切片 crops/item-${idx + 1}.png）`
-            : undefined,
-      },
-      createdAt: now,
-    })),
-    summary: `${validItems.length} annotation(s)`,
-  };
+    items: validItems,
+  });
 
-  return formatBatchMarkdown(batch);
+  return formatBatchMarkdown(batch, { draft: 'preview' });
 }
 
 export function appendBatchToDraft(existingDraft: string, markdown: string): string {

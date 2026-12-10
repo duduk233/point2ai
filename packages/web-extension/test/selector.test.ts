@@ -83,21 +83,22 @@ test('renderWebBatchMarkdownFallback produces protocol-compliant markdown', () =
 
   const md = renderWebBatchMarkdownFallback(req);
 
-  assert.equal(md.includes('## [point2ai] Web 批注 (`offline`)'), true);
-  assert.equal(md.includes('- 页面: http://localhost:3000/dashboard (Dashboard)'), true);
-  assert.equal(md.includes('- 视口: 1440x900 (DPR 2)'), true);
-  assert.equal(md.includes('### #1 按钮右侧内边距太小，建议改成 16px'), true);
-  assert.equal(
-    md.includes('- 定位: `button.primary` (`body > main > header > button.primary`)'),
-    true,
-  );
-  assert.equal(md.includes('- 位置尺寸: `x:120, y:48, w:96, h:36`'), true);
-  assert.equal(md.includes('- 文本预览: "Save Changes"'), true);
-  assert.equal(
-    md.includes('- 源码线索: `src/components/SaveButton.tsx:24:7` (SaveButton) [react]'),
-    true,
-  );
-  assert.equal(md.includes('- 局部 DOM: `<button class="primary">Save Changes</button>`'), true);
+  assert.equal(md.startsWith('# [point2ai]'), true);
+  assert.match(md, /http:\/\/localhost:3000\/dashboard/);
+  assert.match(md, /1440×900/);
+  assert.match(md, /> 按钮右侧内边距太小，建议改成 16px/);
+  assert.match(md, /`button\.primary`/);
+  assert.match(md, /`body > main > header > button\.primary`/);
+  assert.match(md, /120.*48.*96.*36/);
+  assert.match(md, /`Save Changes`/);
+  assert.match(md, /`src\/components\/SaveButton\.tsx:24:7`/);
+  assert.match(md, /```html\n\s*<button class="primary">Save Changes<\/button>\n\s*```/);
+  // Task content precedes metadata/footer.
+  assert.ok(md.indexOf('> 按钮右侧内边距太小，建议改成 16px') < md.indexOf('---'));
+  // Offline: not persisted, so no batch id / resolve instructions / assets.
+  assert.doesNotMatch(md, /resolve/);
+  assert.doesNotMatch(md, /__point2ai_pending__/);
+  assert.doesNotMatch(md, /无标注页面截图/);
 });
 
 test('buildBreadcrumb formats up to 6 ancestor labels cleanly', () => {
@@ -155,11 +156,12 @@ test('renderWebBatchMarkdownPreview generates structured prompt with optional sc
   };
 
   const withShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: true });
-  assert.match(withShot, /`待提交预览`/);
-  assert.match(withShot, /### #1 把主按钮改成胶囊圆角/);
+  assert.match(withShot, /> 把主按钮改成胶囊圆角/);
   assert.match(withShot, /`button#submit`/);
-  assert.match(withShot, /提交后自动截取无标注页面原图/);
+  assert.match(withShot, /无标注页面截图/);
+  assert.doesNotMatch(withShot, /__point2ai_pending__/);
+  assert.doesNotMatch(withShot, /resolve/);
 
   const withoutShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: false });
-  assert.doesNotMatch(withoutShot, /干净参考图/);
+  assert.doesNotMatch(withoutShot, /无标注页面截图/);
 });

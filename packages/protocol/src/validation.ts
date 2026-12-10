@@ -1,11 +1,9 @@
 import type {
   AnnotationBatch,
   BatchSummary,
-  ImageContext,
   RectNorm,
   RectPx,
   SubmitBatchRequest,
-  WebContext,
 } from './types.js';
 
 export interface ValidationSuccess {
@@ -314,10 +312,24 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
 }
 
 export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
-  const isWeb = batch.mode === 'web';
-  const webCtx = isWeb ? (batch.context as WebContext) : undefined;
-  const imgCtx = !isWeb ? (batch.context as ImageContext) : undefined;
+  const previewNotes = batch.items.slice(0, 3).map((item) => sanitizeString(item.note, 80));
 
+  if (batch.mode === 'web') {
+    const ctx = batch.context;
+    return {
+      id: batch.id,
+      mode: batch.mode,
+      status: batch.status,
+      createdAt: batch.createdAt,
+      updatedAt: batch.updatedAt,
+      itemCount: batch.items.length,
+      title: ctx.title || ctx.url || 'Web Annotation',
+      targetLabel: ctx.url,
+      previewNotes,
+    };
+  }
+
+  const ctx = batch.context;
   return {
     id: batch.id,
     mode: batch.mode,
@@ -325,12 +337,8 @@ export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
     createdAt: batch.createdAt,
     updatedAt: batch.updatedAt,
     itemCount: batch.items.length,
-    title: isWeb
-      ? webCtx?.title || webCtx?.url || 'Web Annotation'
-      : imgCtx?.sourceLabel || `Image (${imgCtx?.width ?? 0}x${imgCtx?.height ?? 0})`,
-    targetLabel: isWeb
-      ? webCtx?.url ?? ''
-      : `${imgCtx?.source ?? 'image'} ${imgCtx?.width ?? 0}x${imgCtx?.height ?? 0}`,
-    previewNotes: batch.items.slice(0, 3).map((item) => sanitizeString(item.note, 80)),
+    title: ctx.sourceLabel || `Image (${ctx.width}x${ctx.height})`,
+    targetLabel: `${ctx.source} ${ctx.width}x${ctx.height}`,
+    previewNotes,
   };
 }

@@ -1,5 +1,4 @@
-import { formatBatchMarkdown } from '@point2ai/protocol';
-import type { AnnotationBatch, SubmitWebBatchRequest } from '@point2ai/protocol';
+import { formatBatchMarkdown, toDraftBatch, type SubmitWebBatchRequest } from '@point2ai/protocol';
 
 const CURATED_STYLE_PROPS = [
   'display',
@@ -316,38 +315,11 @@ export function sanitizeOuterHtml(el: Element, maxLen = 1200): string {
   return sanitizeOuterHtmlString(el.outerHTML || '', maxLen);
 }
 
-function buildWebBatchFromRequest(
-  req: SubmitWebBatchRequest,
-  options: { id: string; cleanScreenshotPath?: string },
-): AnnotationBatch {
-  const now = new Date().toISOString();
-  return {
-    id: options.id,
-    version: 1,
-    mode: 'web',
-    status: 'open',
-    createdAt: now,
-    updatedAt: now,
-    context: {
-      url: req.context.url,
-      title: req.context.title,
-      viewport: req.context.viewport,
-      userAgent: req.context.userAgent,
-      ...(options.cleanScreenshotPath ? { cleanScreenshotPath: options.cleanScreenshotPath } : {}),
-    },
-    items: req.items.map((item, idx) => ({
-      id: `item_${idx + 1}`,
-      index: idx + 1,
-      note: item.note,
-      target: item.target,
-      createdAt: now,
-    })),
-    summary: '',
-  };
-}
-
 export function renderWebBatchMarkdownFallback(req: SubmitWebBatchRequest): string {
-  return formatBatchMarkdown(buildWebBatchFromRequest(req, { id: 'offline' }));
+  return formatBatchMarkdown(
+    toDraftBatch({ mode: 'web', context: req.context, items: req.items }),
+    { draft: 'offline' },
+  );
 }
 
 export function renderWebBatchMarkdownPreview(
@@ -355,11 +327,12 @@ export function renderWebBatchMarkdownPreview(
   options?: { attachScreenshot?: boolean },
 ): string {
   return formatBatchMarkdown(
-    buildWebBatchFromRequest(req, {
-      id: '待提交预览',
-      cleanScreenshotPath: options?.attachScreenshot
-        ? '（提交后自动截取无标注页面原图，需本地服务在线）'
-        : undefined,
+    toDraftBatch({
+      mode: 'web',
+      context: req.context,
+      items: req.items,
+      attachScreenshot: options?.attachScreenshot,
     }),
+    { draft: 'preview' },
   );
 }

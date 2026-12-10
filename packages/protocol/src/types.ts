@@ -45,13 +45,23 @@ export interface ImageTarget {
   cropPath?: string;
 }
 
-export interface AnnotationItem {
+export interface WebAnnotationItem {
   id: string;
   index: number;
   note: string;
-  target: WebTarget | ImageTarget;
+  target: WebTarget;
   createdAt: string;
 }
+
+export interface ImageAnnotationItem {
+  id: string;
+  index: number;
+  note: string;
+  target: ImageTarget;
+  createdAt: string;
+}
+
+export type AnnotationItem = WebAnnotationItem | ImageAnnotationItem;
 
 export interface ViewportInfo {
   width: number;
@@ -78,19 +88,30 @@ export interface ImageContext {
   originalImagePath: string;
 }
 
-export interface AnnotationBatch {
+interface AnnotationBatchBase {
   id: string;
   version: 1;
-  mode: AnnotationMode;
   status: BatchStatus;
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;
   resolvedBy?: string;
-  context: WebContext | ImageContext;
-  items: AnnotationItem[];
   summary: string;
 }
+
+export interface WebAnnotationBatch extends AnnotationBatchBase {
+  mode: 'web';
+  context: WebContext;
+  items: WebAnnotationItem[];
+}
+
+export interface ImageAnnotationBatch extends AnnotationBatchBase {
+  mode: 'image';
+  context: ImageContext;
+  items: ImageAnnotationItem[];
+}
+
+export type AnnotationBatch = WebAnnotationBatch | ImageAnnotationBatch;
 
 export interface BatchSummary {
   id: string;

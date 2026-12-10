@@ -12,11 +12,15 @@ import {
   type AnnotationMode,
   type BatchStatus,
   type BatchSummary,
+  type ImageAnnotationBatch,
+  type ImageAnnotationItem,
   type ImageContext,
   type ImageTarget,
   type SubmitBatchRequest,
   type SubmitImageBatchRequest,
   type SubmitWebBatchRequest,
+  type WebAnnotationBatch,
+  type WebAnnotationItem,
   type WebContext,
 } from '@point2ai/protocol';
 import { resolveHubConfig } from './config.js';
@@ -252,7 +256,7 @@ export class BatchStore {
     id: string,
     now: string,
     req: SubmitWebBatchRequest,
-  ): Promise<AnnotationBatch> {
+  ): Promise<WebAnnotationBatch> {
     let cleanScreenshotPath: string | undefined;
     if (req.cleanScreenshotBase64) {
       const buf = decodeBase64Image(req.cleanScreenshotBase64);
@@ -265,7 +269,7 @@ export class BatchStore {
       ...(cleanScreenshotPath ? { cleanScreenshotPath } : {}),
     };
 
-    const items: AnnotationItem[] = req.items.map((item, idx) => ({
+    const items: WebAnnotationItem[] = req.items.map((item, idx) => ({
       id: `item_${idx + 1}`,
       index: idx + 1,
       note: item.note,
@@ -290,14 +294,14 @@ export class BatchStore {
     id: string,
     now: string,
     req: SubmitImageBatchRequest,
-  ): Promise<AnnotationBatch> {
+  ): Promise<ImageAnnotationBatch> {
     const originalBuf = decodeBase64Image(req.originalImageBase64);
     const assetDir = this.batchAssetDir(id);
     const originalPath = path.join(assetDir, 'original.png');
     await atomicWriteFile(originalPath, originalBuf);
 
     const cropsDir = path.join(assetDir, 'crops');
-    const items: AnnotationItem[] = [];
+    const items: ImageAnnotationItem[] = [];
 
     for (let i = 0; i < req.items.length; i += 1) {
       const input = req.items[i]!;
@@ -398,13 +402,16 @@ export class BatchStore {
       }
 
       const now = new Date().toISOString();
-      const updated: AnnotationBatch = {
-        ...target,
-        status: 'resolved',
+      const resolveFields = {
+        status: 'resolved' as const,
         updatedAt: now,
         resolvedAt: target.resolvedAt ?? now,
         ...(resolvedBy ? { resolvedBy: sanitizeString(resolvedBy, 120) } : {}),
       };
+      const updated: AnnotationBatch =
+        target.mode === 'web'
+          ? { ...target, ...resolveFields }
+          : { ...target, ...resolveFields };
 
       await atomicWriteFile(this.batchJsonPath(updated.id), `${JSON.stringify(updated, null, 2)}\n`);
 

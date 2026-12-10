@@ -236,9 +236,10 @@ test('buildLiveImagePreviewMarkdown renders structured live preview and draft ca
       },
     ],
   );
-  assert.match(md, /### #1 按钮圆角改成 20px/);
-  assert.match(md, /px\(x:100, y:200, w:80, h:40\)/);
-  assert.doesNotMatch(md, /### #2/);
+  assert.match(md, /> 按钮圆角改成 20px/);
+  assert.match(md, /100.*200.*80.*40/);
+  assert.doesNotMatch(md, /__point2ai_pending__/);
+  assert.doesNotMatch(md, /批注 2/);
 
   saveImageDraft('img://1', [{ id: 'a1', shape: 'box', px: { x: 1, y: 2, w: 3, h: 4 }, note: 'test' }]);
   assert.equal(getImageDraft('img://1').length, 1);

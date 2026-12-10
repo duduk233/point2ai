@@ -71,12 +71,11 @@ test('BatchStore saves clean original & crops, supports non-destructive concurre
 
     assert.equal(batch.status, 'open');
     assert.equal(batch.items.length, 2);
-    assert.match(markdown, /### #1 Top-left red box/);
+    assert.match(markdown, /> Top-left red box/);
 
     // Original PNG must be untouched byte-for-byte
     if (batch.mode !== 'image') throw new Error('Expected image batch');
-    const imgContext = batch.context as { originalImagePath: string };
-    const savedOriginal = await fs.readFile(imgContext.originalImagePath);
+    const savedOriginal = await fs.readFile(batch.context.originalImagePath);
     assert.equal(savedOriginal.equals(pngBuf), true);
 
     // Item 1 crop must exist with exact RGB pixels and zero burned-in marks

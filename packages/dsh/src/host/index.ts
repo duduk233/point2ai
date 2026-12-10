@@ -22,10 +22,7 @@ import {
   type AnnotationBatch,
   type AnnotationMode,
   type BatchStatus,
-  type ImageContext,
-  type ImageTarget,
   type SubmitBatchRequest,
-  type WebContext,
 } from '@point2ai/protocol';
 
 const execFileAsync = promisify(execFile);
@@ -114,26 +111,19 @@ function buildAssetPreview(batch: AnnotationBatch): BatchAssetPreview {
   let originalUrl: string | undefined;
 
   if (batch.mode === 'image') {
-    const ctx = batch.context as ImageContext;
-    if (ctx.originalImagePath) {
+    if (batch.context.originalImagePath) {
       originalUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/original.png`;
     }
     for (const item of batch.items) {
-      if (item.target.kind === 'image') {
-        const imgTarget = item.target as ImageTarget;
-        if (imgTarget.cropPath) {
-          const base = path.basename(imgTarget.cropPath);
-          cropUrls.push(
-            `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/crops/${encodeURIComponent(base)}`,
-          );
-        }
+      if (item.target.cropPath) {
+        const base = path.basename(item.target.cropPath);
+        cropUrls.push(
+          `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/crops/${encodeURIComponent(base)}`,
+        );
       }
     }
-  } else {
-    const ctx = batch.context as WebContext;
-    if (ctx.cleanScreenshotPath) {
-      originalUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/original.png`;
-    }
+  } else if (batch.context.cleanScreenshotPath) {
+    originalUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/original.png`;
   }
 
   return { originalUrl, cropUrls };
