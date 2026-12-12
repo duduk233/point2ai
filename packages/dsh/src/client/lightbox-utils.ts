@@ -1,11 +1,13 @@
 import {
   buildLiveImagePreviewMarkdown,
   copyTextToClipboard,
+  type AnnotatedImageResult,
   type ImageAnnotationDraft,
 } from '@point2ai/annotator';
 
 export { buildLiveImagePreviewMarkdown, copyTextToClipboard as copyTextSafe };
 export type LiveAnnotationDraftItem = ImageAnnotationDraft;
+export const DEFAULT_ANNOTATED_IMAGE_CAPTION = '请按图中的文字标注修改对应区域。';
 
 export interface LightboxImageInfo {
   dialog: HTMLElement;
@@ -52,6 +54,7 @@ export function clearImageDraft(key: string): void {
 export interface DshSessionInputLike {
   state?: { getSnapshot?: () => { draft?: string } | undefined };
   setDraft(text: string): void;
+  addAttachments?: (ids: string[]) => boolean;
   submit?: () => void;
 }
 
@@ -64,6 +67,8 @@ export interface DshDeliverContext {
     input?: {
       for?: (actx: unknown) => DshSessionInputLike | undefined;
     };
+    createDrafts?: (sessionId: string, files: File[]) => Array<{ id: string }>;
+    releaseDraftAttachment?: (id: string) => void;
   };
   layout?: {
     selectPanel?: (panelId: string | null) => void;
@@ -72,7 +77,7 @@ export interface DshDeliverContext {
 
 export type DshDeliverResult =
   | { ok: true }
-  | { ok: false; reason: 'no-session' | 'no-input' };
+  | { ok: false; reason: 'no-session' | 'no-input' | 'no-attachments' | 'busy' };
 
 export function appendBatchToDraft(existingDraft: string, markdown: string): string {
   const cleanMd = markdown.trim();
@@ -116,6 +121,81 @@ export function deliverToDshSession(
     }
     return { ok: true };
   } catch {
+    return { ok: false, reason: 'no-input' };
+  }
+}
+
+/**
+ * Attach an annotated PNG image into the active DSH session's composer via native draft attachments.
+ */
+export function deliverAnnotatedImageToDshSession(
+  ctx: DshDeliverContext,
+  annotatedImage: Pick<AnnotatedImageResult, 'blob' | 'fileName'>,
+  sendNow: boolean,
+  options?: { returnToConversation?: boolean; caption?: string },
+): DshDeliverResult {
+  const sessionId = ctx.sessions?.list?.getSnapshot?.()?.current;
+  if (!sessionId) {
+    return { ok: false, reason: 'no-session' };
+  }
+
+  const actx = ctx.sessions?.scope?.(sessionId);
+  if (!actx) {
+    return { ok: false, reason: 'no-session' };
+  }
+
+  const createDrafts = ctx.conversation?.createDrafts;
+  if (typeof createDrafts !== 'function') {
+    return { ok: false, reason: 'no-attachments' };
+  }
+
+  let draftIds: string[] = [];
+  try {
+    const input = ctx.conversation?.input?.for?.(actx);
+    if (!input || typeof input.addAttachments !== 'function') {
+      return { ok: false, reason: 'no-attachments' };
+    }
+
+    const file =
+      typeof File !== 'undefined'
+        ? new File([annotatedImage.blob], annotatedImage.fileName, { type: 'image/png' })
+        : (Object.assign(annotatedImage.blob, { name: annotatedImage.fileName }) as unknown as File);
+
+    const drafts = createDrafts.call(ctx.conversation, sessionId, [file]);
+    draftIds = drafts.map((d) => d.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (draftIds.length === 0) {
+      return { ok: false, reason: 'no-attachments' };
+    }
+
+    const added = input.addAttachments(draftIds);
+    if (!added) {
+      for (const id of draftIds) {
+        ctx.conversation?.releaseDraftAttachment?.(id);
+      }
+      return { ok: false, reason: 'busy' };
+    }
+
+    const existing = input.state?.getSnapshot?.()?.draft ?? '';
+    const caption = (options?.caption ?? DEFAULT_ANNOTATED_IMAGE_CAPTION).trim();
+    if (!existing.trim() && caption && typeof input.setDraft === 'function') {
+      input.setDraft(caption);
+    }
+
+    if (options?.returnToConversation) {
+      ctx.layout?.selectPanel?.(null);
+    }
+    if (sendNow && typeof input.submit === 'function') {
+      setTimeout(() => input.submit?.(), 0);
+    }
+    return { ok: true };
+  } catch {
+    for (const id of draftIds) {
+      try {
+        ctx.conversation?.releaseDraftAttachment?.(id);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
     return { ok: false, reason: 'no-input' };
   }
 }

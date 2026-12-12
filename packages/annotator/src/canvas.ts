@@ -21,11 +21,28 @@ import {
   type ViewportTransform,
 } from '@point2ai/protocol';
 
+import {
+  renderAnnotatedImageFromUrl,
+  type AnnotatedImageResult,
+  type ImageDeliveryMode,
+} from './annotated-image.ts';
+
+export {
+  renderAnnotatedImageFromUrl,
+  type AnnotatedImageResult,
+  type ImageDeliveryMode,
+} from './annotated-image.ts';
+
 export interface ImageAnnotationDraft {
   id: string;
   shape: 'box' | 'point';
   px: RectPx;
   note: string;
+}
+
+export interface ImageAnnotatorSubmitContext {
+  deliveryMode: ImageDeliveryMode;
+  annotatedImage?: AnnotatedImageResult;
 }
 
 export interface ImageAnnotatorAction {
@@ -38,6 +55,7 @@ export interface ImageAnnotatorAction {
   onSubmit: (
     payload: SubmitImageBatchRequest,
     markdownPreview: string,
+    context: ImageAnnotatorSubmitContext,
   ) => Promise<{ close?: boolean; message?: string } | void>;
 }
 
@@ -51,6 +69,8 @@ export interface ImageAnnotatorOptions {
   initialTool?: 'box' | 'point';
   initialItems?: readonly ImageAnnotationDraft[];
   naturalSizeHint?: { width: number; height: number };
+  enableDeliveryModeSwitch?: boolean;
+  initialDeliveryMode?: ImageDeliveryMode;
   leftAction?: { label: string; title?: string; onClick: () => void };
   secondaryLeftAction?: { label: string; title?: string; onClick: () => void };
   actions: readonly ImageAnnotatorAction[];
@@ -228,6 +248,8 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   private readonly btnUndo: HTMLButtonElement;
   private readonly btnPreview: HTMLButtonElement;
   private readonly btnCopy: HTMLButtonElement;
+  private readonly deliveryImageBtn?: HTMLButtonElement;
+  private readonly deliveryTextBtn?: HTMLButtonElement;
   private readonly actionButtons: Array<{ action: ImageAnnotatorAction; btn: HTMLButtonElement }> = [];
   private readonly boxBtn: HTMLButtonElement;
   private readonly pointBtn: HTMLButtonElement;
@@ -243,6 +265,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   private naturalHeight: number;
   private transform: ViewportTransform = { panX: 0, panY: 0, scale: 1 };
   private tool: 'box' | 'point';
+  private deliveryMode: ImageDeliveryMode;
   private items: LocalItem[] = [];
   private undoStack: LocalItem[][] = [];
   private selectedId: string | null = null;
@@ -261,6 +284,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.naturalWidth = options.naturalSizeHint?.width || 800;
     this.naturalHeight = options.naturalSizeHint?.height || 600;
     this.tool = options.initialTool ?? 'box';
+    this.deliveryMode = options.initialDeliveryMode ?? 'structured-text';
 
     if (options.initialItems && options.initialItems.length > 0) {
       this.items = options.initialItems.map((it) => ({
@@ -389,9 +413,31 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     centerIsland.append(seg, zoomOut, this.zoomBadge, zoomIn, listAnchor, this.btnUndo);
 
-    // Right island: Preview Prompt + Copy + Host Actions
+    // Right island: Delivery Mode + Preview Prompt + Copy + Host Actions
     const rightIsland = document.createElement('div');
     rightIsland.className = 'p2a-lb-island';
+
+    if (options.enableDeliveryModeSwitch) {
+      const deliverySeg = document.createElement('div');
+      deliverySeg.className = 'p2a-lb-seg';
+
+      const imgBtn = document.createElement('button');
+      imgBtn.type = 'button';
+      imgBtn.className = `p2a-lb-seg-btn${this.deliveryMode === 'annotated-image' ? ' is-active' : ''}`;
+      imgBtn.textContent = '标注文图';
+      imgBtn.addEventListener('click', () => this.setDeliveryMode('annotated-image'));
+
+      const textBtn = document.createElement('button');
+      textBtn.type = 'button';
+      textBtn.className = `p2a-lb-seg-btn${this.deliveryMode === 'structured-text' ? ' is-active' : ''}`;
+      textBtn.textContent = '文本提示词';
+      textBtn.addEventListener('click', () => this.setDeliveryMode('structured-text'));
+
+      deliverySeg.append(imgBtn, textBtn);
+      rightIsland.appendChild(deliverySeg);
+      this.deliveryImageBtn = imgBtn;
+      this.deliveryTextBtn = textBtn;
+    }
 
     this.btnPreview = document.createElement('button');
     this.btnPreview.type = 'button';
@@ -793,6 +839,12 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         note: it.note.trim(),
       }));
     this.options.onDraftChange(confirmed);
+  }
+
+  private setDeliveryMode(mode: ImageDeliveryMode): void {
+    this.deliveryMode = mode;
+    this.deliveryImageBtn?.classList.toggle('is-active', mode === 'annotated-image');
+    this.deliveryTextBtn?.classList.toggle('is-active', mode === 'structured-text');
   }
 
   private setTool(tool: 'box' | 'point'): void {
@@ -1598,7 +1650,18 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         this.items,
       );
 
-      const outcome = await action.onSubmit(payload, markdownPreview);
+      const annotatedImage =
+        this.deliveryMode === 'annotated-image'
+          ? await renderAnnotatedImageFromUrl(this.options.src, this.items, {
+              sourceLabel: payload.context.sourceLabel,
+              imgEl: this.imgEl,
+            })
+          : undefined;
+
+      const outcome = await action.onSubmit(payload, markdownPreview, {
+        deliveryMode: this.deliveryMode,
+        annotatedImage,
+      });
       if (outcome?.close) {
         this.destroy();
       } else if (outcome?.message) {

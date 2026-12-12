@@ -1,6 +1,8 @@
 import {
   mountImageAnnotator,
+  type AnnotatedImageResult,
   type ImageAnnotatorHandle,
+  type ImageAnnotatorSubmitContext,
 } from '@point2ai/annotator';
 import {
   clearImageDraft,
@@ -13,7 +15,8 @@ import {
 } from './lightbox-utils';
 
 export interface LightboxComposerBridge {
-  deliver: (markdown: string, sendNow: boolean) => boolean;
+  deliverText: (markdown: string, sendNow: boolean) => boolean;
+  deliverAnnotatedImage: (image: AnnotatedImageResult, sendNow: boolean) => boolean;
   onBatchSubmitted?: () => void;
 }
 
@@ -43,6 +46,7 @@ function openAnnotatorSession(
 
   const submitToDsh = async (
     payload: Parameters<Parameters<typeof mountImageAnnotator>[0]['actions'][number]['onSubmit']>[0],
+    context: ImageAnnotatorSubmitContext,
     sendNow: boolean,
   ): Promise<{ close?: boolean; message?: string }> => {
     const res = await fetch(`${API_BASE}/batches`, {
@@ -59,7 +63,16 @@ function openAnnotatorSession(
       clearImageDraft(options.draftKey);
     }
 
-    const delivered = options.bridge.deliver(data.markdown, sendNow);
+    if (context.deliveryMode === 'annotated-image' && context.annotatedImage) {
+      const delivered = options.bridge.deliverAnnotatedImage(context.annotatedImage, sendNow);
+      options.bridge.onBatchSubmitted?.();
+      options.onSubmitted?.(data.markdown, sendNow);
+      return delivered
+        ? { close: true }
+        : { message: '当前未打开会话，请打开会话后重试或切换为「文本提示词」' };
+    }
+
+    const delivered = options.bridge.deliverText(data.markdown, sendNow);
     options.bridge.onBatchSubmitted?.();
     options.onSubmitted?.(data.markdown, sendNow);
 
@@ -78,6 +91,8 @@ function openAnnotatorSession(
     initialTool,
     initialItems,
     naturalSizeHint,
+    enableDeliveryModeSwitch: true,
+    initialDeliveryMode: 'annotated-image',
     leftAction: {
       label: '← 返回',
       onClick: () => handle?.destroy(),
@@ -94,14 +109,14 @@ function openAnnotatorSession(
         variant: 'primary',
         isPrimarySubmit: true,
         showItemCount: true,
-        onSubmit: (payload) => submitToDsh(payload, false),
+        onSubmit: (payload, _md, context) => submitToDsh(payload, context, false),
       },
       {
         id: 'send',
         label: '发送',
         previewLabel: '填入并发送',
         variant: 'tonal',
-        onSubmit: (payload) => submitToDsh(payload, true),
+        onSubmit: (payload, _md, context) => submitToDsh(payload, context, true),
       },
     ],
   });

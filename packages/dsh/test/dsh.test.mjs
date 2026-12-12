@@ -32,6 +32,8 @@ const {
   appendBatchToDraft,
   buildLiveImagePreviewMarkdown,
   clearImageDraft,
+  DEFAULT_ANNOTATED_IMAGE_CAPTION,
+  deliverAnnotatedImageToDshSession,
   deliverToDshSession,
   findDshImageLightbox,
   getImageDraft,
@@ -357,6 +359,100 @@ test('deliverToDshSession writes into active session input and optionally return
     ok: false,
     reason: 'no-input',
   });
+});
+
+test('deliverAnnotatedImageToDshSession attaches PNG draft, sets caption only when empty, and cleans up on busy', async () => {
+  let currentSession = 'sess-1';
+  let draftValue = '';
+  let attachedIds = [];
+  let submittedCount = 0;
+  const releasedIds = [];
+  const createdFiles = [];
+  const selectedPanels = [];
+  let acceptAttach = true;
+
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ current: currentSession }) },
+      scope: (id) => (id === 'sess-1' ? { id } : undefined),
+    },
+    conversation: {
+      createDrafts: (sessionId, files) => {
+        createdFiles.push({ sessionId, count: files.length, name: files[0]?.name, type: files[0]?.type });
+        return files.map((_, idx) => ({ id: `att-${createdFiles.length}-${idx}` }));
+      },
+      releaseDraftAttachment: (id) => {
+        releasedIds.push(id);
+      },
+      input: {
+        for: (actx) =>
+          actx && actx.id === 'sess-1'
+            ? {
+                state: { getSnapshot: () => ({ draft: draftValue }) },
+                setDraft: (next) => {
+                  draftValue = next;
+                },
+                addAttachments: (ids) => {
+                  if (!acceptAttach) return false;
+                  attachedIds = [...attachedIds, ...ids];
+                  return true;
+                },
+                submit: () => {
+                  submittedCount += 1;
+                },
+              }
+            : undefined,
+      },
+    },
+    layout: {
+      selectPanel: (panelId) => {
+        selectedPanels.push(panelId);
+      },
+    },
+  };
+
+  const blob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+  const okRes = deliverAnnotatedImageToDshSession(
+    ctx,
+    { blob, fileName: 'annotated-demo.png' },
+    true,
+    { returnToConversation: true },
+  );
+  assert.deepEqual(okRes, { ok: true });
+  assert.equal(attachedIds.length, 1);
+  assert.equal(createdFiles[0].name, 'annotated-demo.png');
+  assert.equal(createdFiles[0].type, 'image/png');
+  assert.equal(draftValue, DEFAULT_ANNOTATED_IMAGE_CAPTION);
+  assert.deepEqual(selectedPanels, [null]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(submittedCount, 1);
+
+  // Existing draft is preserved instead of overwritten
+  draftValue = '已有手动输入说明';
+  const okKeepDraft = deliverAnnotatedImageToDshSession(
+    ctx,
+    { blob, fileName: 'annotated-demo.png' },
+    false,
+  );
+  assert.deepEqual(okKeepDraft, { ok: true });
+  assert.equal(draftValue, '已有手动输入说明');
+
+  // Busy composer rejects attachments and releases staged draft
+  acceptAttach = false;
+  const busyRes = deliverAnnotatedImageToDshSession(
+    ctx,
+    { blob, fileName: 'annotated-demo.png' },
+    false,
+  );
+  assert.deepEqual(busyRes, { ok: false, reason: 'busy' });
+  assert.equal(releasedIds.length, 1);
+
+  // Missing session
+  currentSession = undefined;
+  assert.deepEqual(
+    deliverAnnotatedImageToDshSession(ctx, { blob, fileName: 'annotated-demo.png' }, false),
+    { ok: false, reason: 'no-session' },
+  );
 });
 
 test('dsh client bundle registers sidebar.panellist + main panel and leaves composer left empty', async () => {

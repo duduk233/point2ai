@@ -2,6 +2,7 @@ import canvasCss from '@point2ai/annotator/canvas.css';
 import { installLightboxEnhancer, openImageAnnotatorModal } from './lightbox-annotator';
 import {
   copyTextSafe,
+  deliverAnnotatedImageToDshSession,
   deliverToDshSession,
   type DshDeliverContext,
   type LiveAnnotationDraftItem,
@@ -271,8 +272,10 @@ function createHistoryPanel(ctx: DshPluginContext) {
           alt: card.title || 'image.png',
           initialItems,
           bridge: {
-            deliver: (markdown, sendNow) =>
+            deliverText: (markdown, sendNow) =>
               deliverToDshSession(ctx, markdown, sendNow, { returnToConversation: true }).ok,
+            deliverAnnotatedImage: (image, sendNow) =>
+              deliverAnnotatedImageToDshSession(ctx, image, sendNow, { returnToConversation: true }).ok,
             onBatchSubmitted: () => void loadBatches(),
           },
         });
@@ -649,7 +652,9 @@ export function factory(requireFn: (id: string) => unknown) {
       ensureStyle();
       ctx.effect(() => removeStyle, 'point2ai: style cleanup');
       const disposeLightbox = installLightboxEnhancer({
-        deliver: (markdown, sendNow) => deliverToDshSession(ctx, markdown, sendNow).ok,
+        deliverText: (markdown, sendNow) => deliverToDshSession(ctx, markdown, sendNow).ok,
+        deliverAnnotatedImage: (image, sendNow) =>
+          deliverAnnotatedImageToDshSession(ctx, image, sendNow).ok,
         onBatchSubmitted: () => activeRefreshFn?.(),
       });
       ctx.effect(() => disposeLightbox, 'point2ai: lightbox annotator cleanup');
