@@ -58,21 +58,55 @@ export interface DshSessionInputLike {
   submit?: () => void;
 }
 
+export interface DshSessionSummaryLike {
+  id?: string;
+  retainedBy?: Record<string, number | undefined>;
+}
+
+export interface DshSessionListSnapshotLike {
+  /** Legacy (< v0.3.0) active session id. */
+  current?: string;
+  /** v0.3.0+ catalog entries keyed by session id; active main session has retainedBy.mainView > 0. */
+  byId?: Record<string, DshSessionSummaryLike | undefined>;
+  ids?: readonly string[];
+}
+
 export interface DshDeliverContext {
   sessions?: {
-    list?: { getSnapshot?: () => { current?: string } | undefined };
+    list?: { getSnapshot?: () => DshSessionListSnapshotLike | undefined };
     scope?: (id: string) => unknown;
   };
   conversation?: {
     input?: {
       for?: (actx: unknown) => DshSessionInputLike | undefined;
     };
-    createDrafts?: (sessionId: string, files: File[]) => Array<{ id: string }>;
+    createDrafts?: (sessionId: string, files: File[], uploadImages?: boolean) => Array<{ id: string }>;
     releaseDraftAttachment?: (id: string) => void;
   };
   layout?: {
     selectPanel?: (panelId: string | null) => void;
   };
+}
+
+/**
+ * Resolve the currently selected main-view session id across DSH v0.1/v0.2 (`snapshot.current`)
+ * and v0.3+ (`snapshot.byId[*].retainedBy.mainView > 0`).
+ */
+export function resolveCurrentSessionId(
+  snapshot: DshSessionListSnapshotLike | undefined,
+): string | undefined {
+  if (!snapshot) return undefined;
+  if (typeof snapshot.current === 'string' && snapshot.current.length > 0) {
+    return snapshot.current;
+  }
+  if (snapshot.byId && typeof snapshot.byId === 'object') {
+    for (const [key, item] of Object.entries(snapshot.byId)) {
+      if ((item?.retainedBy?.mainView ?? 0) > 0) {
+        return typeof item?.id === 'string' && item.id.length > 0 ? item.id : key;
+      }
+    }
+  }
+  return undefined;
 }
 
 export type DshDeliverResult =
@@ -96,7 +130,7 @@ export function deliverToDshSession(
   sendNow: boolean,
   options?: { returnToConversation?: boolean },
 ): DshDeliverResult {
-  const sessionId = ctx.sessions?.list?.getSnapshot?.()?.current;
+  const sessionId = resolveCurrentSessionId(ctx.sessions?.list?.getSnapshot?.());
   if (!sessionId) {
     return { ok: false, reason: 'no-session' };
   }
@@ -134,7 +168,7 @@ export function deliverAnnotatedImageToDshSession(
   sendNow: boolean,
   options?: { returnToConversation?: boolean; caption?: string },
 ): DshDeliverResult {
-  const sessionId = ctx.sessions?.list?.getSnapshot?.()?.current;
+  const sessionId = resolveCurrentSessionId(ctx.sessions?.list?.getSnapshot?.());
   if (!sessionId) {
     return { ok: false, reason: 'no-session' };
   }
@@ -161,7 +195,9 @@ export function deliverAnnotatedImageToDshSession(
         ? new File([annotatedImage.blob], annotatedImage.fileName, { type: 'image/png' })
         : (Object.assign(annotatedImage.blob, { name: annotatedImage.fileName }) as unknown as File);
 
-    const drafts = createDrafts.call(ctx.conversation, sessionId, [file]);
+    // Explicitly pass uploadImages=false (v0.3+) so annotated PNG drafts are sent inline
+    // and can be submitted immediately without racing a background upload.
+    const drafts = createDrafts.call(ctx.conversation, sessionId, [file], false);
     draftIds = drafts.map((d) => d.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
     if (draftIds.length === 0) {
       return { ok: false, reason: 'no-attachments' };

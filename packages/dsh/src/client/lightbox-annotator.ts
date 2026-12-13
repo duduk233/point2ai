@@ -185,6 +185,20 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     );
   };
 
+  const onAnnotatorKeyGuard = (e: KeyboardEvent) => {
+    if (!activeSession) return;
+    if (e.key === 'Escape') {
+      // DSH v0.3+ ImageLightbox listens on window in capture phase and ignores
+      // Escape when defaultPrevented is already set; marking it here prevents the
+      // underlying lightbox from closing before ImageAnnotatorSession handles it.
+      e.preventDefault();
+    } else if (e.key === 'Tab') {
+      // Stop DSH ImageLightbox's capture-phase Tab focus trap from pulling focus
+      // back to the hidden lightbox close button while keeping native Tab focus.
+      e.stopImmediatePropagation();
+    }
+  };
+
   const onLightboxShortcut = (e: KeyboardEvent) => {
     if (!activeLightbox || activeSession || e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target;
@@ -263,12 +277,14 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     });
   };
 
+  window.addEventListener('keydown', onAnnotatorKeyGuard, true);
   window.addEventListener('keydown', onLightboxShortcut, false);
   const observer = new MutationObserver(() => scheduleSync());
   observer.observe(document.body, { childList: true, subtree: true });
   syncWithDom();
 
   return () => {
+    window.removeEventListener('keydown', onAnnotatorKeyGuard, true);
     window.removeEventListener('keydown', onLightboxShortcut, false);
     observer.disconnect();
     if (syncRafId !== null) {

@@ -22,7 +22,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .p2a-dsh-theme {
+  :root:not([data-ds-theme-source="light"]) .p2a-dsh-theme {
     --p2a-primary: #a8c7fa;
     --p2a-on-primary: #062e6f;
     --p2a-primary-container: #0842a0;
@@ -43,6 +43,7 @@
 
 :root.dark .p2a-dsh-theme,
 [data-theme="dark"] .p2a-dsh-theme,
+[data-ds-dark-theme] .p2a-dsh-theme,
 .dark .p2a-dsh-theme {
   --p2a-primary: #a8c7fa;
   --p2a-on-primary: #062e6f;

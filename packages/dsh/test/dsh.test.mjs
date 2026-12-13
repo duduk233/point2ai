@@ -38,6 +38,7 @@ const {
   findDshImageLightbox,
   getImageDraft,
   isDshImageLightboxNode,
+  resolveCurrentSessionId,
   saveImageDraft,
 } = await import('../src/client/lightbox-utils.ts');
 
@@ -529,6 +530,8 @@ test('dsh client bundle registers sidebar.panellist + main panel and leaves comp
       false,
     );
     assert.ok(effects.length >= 2);
+    assert.match(code, /data-ds-dark-theme/);
+    assert.match(code, /data-ds-theme-source/);
   } finally {
     if (prevWindow === undefined) {
       delete globalThis.window;
@@ -536,4 +539,107 @@ test('dsh client bundle registers sidebar.panellist + main panel and leaves comp
       globalThis.window = prevWindow;
     }
   }
+});
+
+test('resolveCurrentSessionId and delivery helpers support DSH v0.3 retainedBy.mainView and uploadImages=false', async () => {
+  assert.equal(resolveCurrentSessionId(undefined), undefined);
+  assert.equal(resolveCurrentSessionId({ current: 'legacy-1' }), 'legacy-1');
+  assert.equal(
+    resolveCurrentSessionId({
+      ids: ['s1', 's2'],
+      byId: {
+        s1: { id: 's1', retainedBy: { recent: 1 } },
+        s2: { id: 's2', retainedBy: { mainView: 1 } },
+      },
+    }),
+    's2',
+  );
+  // Retained subagent fallback present in byId but absent from ids
+  assert.equal(
+    resolveCurrentSessionId({
+      ids: ['s1'],
+      byId: {
+        s1: { id: 's1', retainedBy: {} },
+        'sub-1': { id: 'sub-1', retainedBy: { mainView: 1 } },
+      },
+    }),
+    'sub-1',
+  );
+  assert.equal(
+    resolveCurrentSessionId({
+      ids: ['s1'],
+      byId: { s1: { id: 's1', retainedBy: { mainView: 0 } } },
+    }),
+    undefined,
+  );
+
+  let draftValue = '';
+  const createDraftCalls = [];
+  const attachedIds = [];
+  const selectedPanels = [];
+  const ctx = {
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          ids: ['s1', 's2'],
+          byId: {
+            s1: { id: 's1', retainedBy: {} },
+            s2: { id: 's2', retainedBy: { mainView: 1 } },
+          },
+        }),
+      },
+      scope: (id) => (id === 's2' ? { id } : undefined),
+    },
+    conversation: {
+      createDrafts: (sessionId, files, uploadImages) => {
+        createDraftCalls.push({ sessionId, count: files.length, uploadImages });
+        return [{ id: 'att-v03-1' }];
+      },
+      input: {
+        for: (actx) =>
+          actx && actx.id === 's2'
+            ? {
+                state: { getSnapshot: () => ({ draft: draftValue }) },
+                setDraft: (next) => {
+                  draftValue = next;
+                },
+                addAttachments: (ids) => {
+                  attachedIds.push(...ids);
+                  return true;
+                },
+              }
+            : undefined,
+      },
+    },
+    layout: {
+      selectPanel: (panelId) => selectedPanels.push(panelId),
+    },
+  };
+
+  const textRes = deliverToDshSession(ctx, '## [point2ai]\n\n> v0.3 text', false, {
+    returnToConversation: true,
+  });
+  assert.deepEqual(textRes, { ok: true });
+  assert.equal(draftValue, '## [point2ai]\n\n> v0.3 text');
+  assert.deepEqual(selectedPanels, [null]);
+
+  const blob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+  const imgRes = deliverAnnotatedImageToDshSession(
+    ctx,
+    { blob, fileName: 'v03.png' },
+    false,
+    { returnToConversation: true },
+  );
+  assert.deepEqual(imgRes, { ok: true });
+  assert.deepEqual(attachedIds, ['att-v03-1']);
+  assert.deepEqual(createDraftCalls, [{ sessionId: 's2', count: 1, uploadImages: false }]);
+});
+
+test('package.json declares DSH v0.3 compatibility and omits removed client-runtime inject', async () => {
+  const pkgPath = new URL('../package.json', import.meta.url);
+  const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
+  assert.equal(typeof pkg.engines?.dsh, 'string');
+  assert.match(pkg.engines.dsh, /<0\.4\.0/);
+  assert.match(pkg.peerDependencies?.['@deepseek-ai/dsh-tools'] ?? '', /0\.3\.0/);
+  assert.equal(pkg.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-runtime'), false);
 });

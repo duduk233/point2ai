@@ -4,7 +4,9 @@ import {
   copyTextSafe,
   deliverAnnotatedImageToDshSession,
   deliverToDshSession,
+  resolveCurrentSessionId,
   type DshDeliverContext,
+  type DshSessionListSnapshotLike,
   type LiveAnnotationDraftItem,
 } from './lightbox-utils';
 import stylesCss from './styles.css';
@@ -75,7 +77,7 @@ interface DshPluginContext extends DshDeliverContext {
 }
 
 interface MainPanelProps {
-  useSessions?: <T>(selector: (state: { current?: string } | undefined) => T) => T;
+  useSessions?: <T>(selector: (state: DshSessionListSnapshotLike | undefined) => T) => T;
 }
 
 interface SidebarPanelIconProps {
@@ -163,8 +165,8 @@ function createHistoryPanel(ctx: DshPluginContext) {
 
     const currentSessionId =
       typeof props?.useSessions === 'function'
-        ? props.useSessions((s) => s?.current)
-        : ctx.sessions?.list?.getSnapshot?.()?.current;
+        ? props.useSessions((s) => resolveCurrentSessionId(s))
+        : resolveCurrentSessionId(ctx.sessions?.list?.getSnapshot?.());
 
     const loadBatches = useCallback(async () => {
       setLoading(true);
