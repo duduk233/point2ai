@@ -78,23 +78,33 @@ test('BatchStore saves clean original & crops, supports non-destructive concurre
     const savedOriginal = await fs.readFile(batch.context.originalImagePath);
     assert.equal(savedOriginal.equals(pngBuf), true);
 
-    // Item 1 crop must exist with exact RGB pixels and zero burned-in marks
+    // Index overview PNG must exist alongside clean original
+    assert.ok(batch.context.indexImagePath);
+    const savedIndex = await fs.readFile(batch.context.indexImagePath);
+    const indexDecoded = decodePngPixels(savedIndex);
+    assert.equal(indexDecoded.width, 16);
+    assert.equal(indexDecoded.height, 16);
+    assert.match(markdown, /全局索引图/);
+
+    // Item 1 crop includes surrounding context and keeps clean RGB pixels with zero burned-in marks
     const item1Target = batch.items[0]!.target;
     assert.equal(item1Target.kind, 'image');
     if (item1Target.kind !== 'image') throw new Error('Expected image target');
     assert.ok(item1Target.cropPath);
     const cropBuf = await fs.readFile(item1Target.cropPath);
     const cropPixels = decodePngPixels(cropBuf);
-    assert.equal(cropPixels.width, 8);
-    assert.equal(cropPixels.height, 8);
+    assert.ok(cropPixels.width > 8 && cropPixels.width <= 16);
+    assert.ok(cropPixels.height > 8 && cropPixels.height <= 16);
     assert.equal(cropPixels.pixels[0], 200);
     assert.equal(cropPixels.pixels[1], 10);
     assert.equal(cropPixels.pixels[2], 10);
 
-    // Item 2 is a point -> no cropPath
+    // Item 2 is a point -> also generates a clean contextual crop patch
     const item2Target = batch.items[1]!.target;
     if (item2Target.kind !== 'image') throw new Error('Expected image target');
-    assert.equal(item2Target.cropPath, undefined);
+    assert.ok(item2Target.cropPath);
+    const ptCropPixels = decodePngPixels(await fs.readFile(item2Target.cropPath));
+    assert.ok(ptCropPixels.width > 0 && ptCropPixels.height > 0);
 
     // Non-destructive concurrent reads
     const [read1, read2, list] = await Promise.all([

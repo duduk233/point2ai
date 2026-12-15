@@ -16,6 +16,24 @@ export interface RectNorm {
   h: number;
 }
 
+export interface PointPx {
+  x: number;
+  y: number;
+}
+
+export interface ArrowPx {
+  from: PointPx;
+  to: PointPx;
+}
+
+export type ImageShape = 'box' | 'point' | 'arrow';
+
+export interface WebMoveIntent {
+  from: PointPx;
+  to: PointPx;
+  destinationSelector?: string;
+}
+
 export interface SourceLocation {
   file: string;
   line?: number;
@@ -40,13 +58,15 @@ export interface WebTarget extends WebElementReference {
   kind: 'web';
   selectionRect?: RectPx;
   references?: WebElementReference[];
+  move?: WebMoveIntent;
 }
 
 export interface ImageTarget {
   kind: 'image';
-  shape: 'box' | 'point';
+  shape: ImageShape;
   px: RectPx;
   norm: RectNorm;
+  arrow?: ArrowPx;
   cropPath?: string;
 }
 
@@ -91,6 +111,7 @@ export interface ImageContext {
   height: number;
   dpr?: number;
   originalImagePath: string;
+  indexImagePath?: string;
 }
 
 interface AnnotationBatchBase {
@@ -149,7 +170,7 @@ export interface SubmitWebBatchRequest {
 
 export interface SubmitImageBatchRequest {
   mode: 'image';
-  context: Omit<ImageContext, 'originalImagePath'>;
+  context: Omit<ImageContext, 'originalImagePath' | 'indexImagePath'>;
   items: SubmitImageItemInput[];
   originalImageBase64: string;
 }

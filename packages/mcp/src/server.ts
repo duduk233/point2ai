@@ -136,7 +136,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'point2ai_get_image',
     description:
-      'Load the clean (zero burned-in marks) original screenshot or cropped box PNG for an annotation batch or specific item on demand.',
+      'Load the numbered index overview PNG (`kind: "index"`), clean contextual item crop PNG (`kind: "crop"` or when `itemIndex` is set), or clean zero-mark original PNG (`kind: "original"`) for an annotation batch.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,10 +144,16 @@ const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Batch ID containing the image.',
         },
+        kind: {
+          type: 'string',
+          enum: ['index', 'crop', 'original'],
+          description:
+            'Optional image asset kind: "index" (downscaled overview with #1..#N markers), "crop" (clean contextual crop for itemIndex), or "original" (clean full image). Defaults to "crop" when itemIndex is provided, otherwise "original".',
+        },
         itemIndex: {
           type: 'number',
           description:
-            'Optional 1-based item index; when provided for an image box item, returns its clean crop PNG.',
+            'Optional 1-based item index; returns its clean contextual crop PNG (for both box and point items).',
         },
       },
       required: ['batchId'],
@@ -270,11 +276,37 @@ async function callTool(
         typeof args.itemIndex === 'number' && Number.isFinite(args.itemIndex)
           ? Math.floor(args.itemIndex)
           : undefined;
+      const requestedKind =
+        args.kind === 'index' || args.kind === 'crop' || args.kind === 'original'
+          ? args.kind
+          : itemIndex !== undefined
+            ? 'crop'
+            : 'original';
 
       let imagePath: string | undefined;
-      let kindLabel = 'original';
+      let labelText = '';
 
-      if (itemIndex !== undefined) {
+      if (requestedKind === 'index') {
+        if (batch.mode === 'image' && batch.context.indexImagePath) {
+          imagePath = batch.context.indexImagePath;
+          labelText = `Index overview image (#1..#${batch.items.length} markers) for batch ${batchId}: ${imagePath}`;
+        } else {
+          return {
+            isError: true,
+            content: [
+              { type: 'text', text: `No index overview image available for batch ${batchId}` },
+            ],
+          };
+        }
+      } else if (requestedKind === 'crop') {
+        if (itemIndex === undefined) {
+          return {
+            isError: true,
+            content: [
+              { type: 'text', text: 'itemIndex is required when requesting kind="crop"' },
+            ],
+          };
+        }
         const item = batch.items.find((it) => it.index === itemIndex);
         if (!item) {
           return {
@@ -284,13 +316,14 @@ async function callTool(
         }
         if (item.target.kind === 'image' && item.target.cropPath) {
           imagePath = item.target.cropPath;
-          kindLabel = `crop #${itemIndex}`;
+          labelText = `Clean crop #${itemIndex} image for batch ${batchId}: ${imagePath}`;
         }
       }
 
       if (!imagePath) {
         imagePath =
           batch.mode === 'image' ? batch.context.originalImagePath : batch.context.cleanScreenshotPath;
+        labelText = `Clean original image for batch ${batchId}: ${imagePath}`;
       }
 
       if (!imagePath) {
@@ -306,7 +339,7 @@ async function callTool(
           content: [
             {
               type: 'text',
-              text: `Clean ${kindLabel} image for batch ${batchId}: ${imagePath}`,
+              text: labelText,
             },
             {
               type: 'image',

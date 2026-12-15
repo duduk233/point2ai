@@ -137,7 +137,7 @@ test('formatBatchMarkdown escapes backticks in DOM and inline values', () => {
   assert.match(md, /`` `leading ``/);
 });
 
-test('formatBatchMarkdown renders image batches with coordinate system and preview placeholders', () => {
+test('formatBatchMarkdown renders image batches with visual-first index/crop assets and [x1, y1, x2, y2] coordinates', () => {
   const batch: AnnotationBatch = {
     id: 'b_img',
     version: 1,
@@ -150,12 +150,13 @@ test('formatBatchMarkdown renders image batches with coordinate system and previ
       width: 200,
       height: 100,
       originalImagePath: '/tmp/p2a/original.png',
+      indexImagePath: '/tmp/p2a/index.png',
     },
     items: [
       {
         id: 'a',
         index: 1,
-        note: '这个图标太小',
+        note: '这个图标太小，和 #2 对齐',
         target: {
           kind: 'image',
           shape: 'box',
@@ -165,24 +166,40 @@ test('formatBatchMarkdown renders image batches with coordinate system and previ
         },
         createdAt: '2026-12-10T03:40:00.000Z',
       },
+      {
+        id: 'b',
+        index: 2,
+        note: '此处高光调淡',
+        target: {
+          kind: 'image',
+          shape: 'point',
+          px: { x: 150, y: 50, w: 0, h: 0 },
+          norm: { x: 0.75, y: 0.5, w: 0, h: 0 },
+          cropPath: '/tmp/p2a/crops/item-2.png',
+        },
+        createdAt: '2026-12-10T03:40:00.000Z',
+      },
     ],
     summary: '',
   };
 
   const md = formatBatchMarkdown(batch);
-  assert.match(md, /界面截图 · 共 1 条批注/);
-  assert.match(md, /原点在左上角/);
-  assert.match(md, /- 来源: 系统截图/);
-  assert.match(md, /- 原图尺寸: 200×100 px/);
-  assert.match(md, /像素 x 10, y 20, 宽 40, 高 20 · 归一化 \(5\.0%, 20\.0%, 20\.0%, 20\.0%\)/);
-  assert.match(md, /中心点: 像素 \(30, 30\)/);
-  assert.match(md, /局部切片（无标注，按需查看）: `\/tmp\/p2a\/crops\/item-1\.png`/);
+  assert.match(md, /200×100 px/);
+  assert.match(md, /`\/tmp\/p2a\/index\.png`/);
+  assert.match(md, /`\/tmp\/p2a\/original\.png`/);
+  assert.match(md, /`\[10, 20, 50, 40\]` px.*`\[5\.0%, 20\.0%, 25\.0%, 40\.0%\]`/);
+  assert.match(md, /`\(150, 50\)` px.*`\(75\.0%, 50\.0%\)`/);
+  // Visual crop precedes numeric coordinates within each item
+  assert.ok(md.indexOf('item-1.png') < md.indexOf('[10, 20, 50, 40]'));
+  assert.ok(md.indexOf('item-2.png') < md.indexOf('(150, 50)'));
 
   const preview = formatBatchMarkdown(batch, { draft: 'preview' });
   assert.doesNotMatch(preview, /\/tmp\/p2a/);
   assert.doesNotMatch(preview, /b_img/);
-  assert.match(preview, /无标注原图: （提交后自动生成）/);
-  assert.match(preview, /批次: 尚未提交/);
+  assert.match(preview, /（提交后自动生成）/);
+
+  const offline = formatBatchMarkdown(batch, { draft: 'offline' });
+  assert.doesNotMatch(offline, /\/tmp\/p2a/);
 });
 
 test('validateSubmitRequest rejects empty items and formats image batch', () => {
@@ -204,12 +221,15 @@ test('toDraftBatch builds clean draft batches and resolves pending assets in pre
     context: { source: 'file', sourceLabel: 'mockup.png', width: 400, height: 200 },
     items: [
       { shape: 'box', px: { x: 20, y: 40, w: 100, h: 50 }, note: '  圆角改成 16px  ' },
+      { shape: 'point', px: { x: 80, y: 60, w: 0, h: 0 }, note: '  点选调整颜色  ' },
       { shape: 'point', px: { x: 10, y: 10, w: 0, h: 0 }, note: '   ' },
     ],
   });
   assert.equal(imgDraft.context.originalImagePath, PENDING_ASSET_PATH);
-  assert.equal(imgDraft.items.length, 1);
+  assert.equal(imgDraft.context.indexImagePath, PENDING_ASSET_PATH);
+  assert.equal(imgDraft.items.length, 2);
   assert.equal(imgDraft.items[0]?.target.cropPath, PENDING_ASSET_PATH);
+  assert.equal(imgDraft.items[1]?.target.cropPath, PENDING_ASSET_PATH);
 
   const imgPreview = formatBatchMarkdown(imgDraft, { draft: 'preview' });
   assert.doesNotMatch(imgPreview, new RegExp(PENDING_ASSET_PATH));
@@ -315,4 +335,67 @@ test('web region selections and reference-only items validate and render cleanly
   assert.match(md, /包含组件引用（共 2 个）/);
   assert.match(md, /button\.primary/);
   assert.match(md, /button\.secondary/);
+});
+
+test('image and web arrow move annotations validate empty notes and format displacement vectors', () => {
+  const imgRes = validateSubmitRequest({
+    mode: 'image',
+    context: { source: 'capture', width: 1000, height: 500 },
+    items: [
+      {
+        note: '   ',
+        target: {
+          kind: 'image',
+          shape: 'arrow',
+          px: { x: 200, y: 100, w: 300, h: 50 },
+          arrow: { from: { x: 200, y: 150 }, to: { x: 500, y: 100 } },
+        },
+      },
+    ],
+    originalImageBase64: 'AA==',
+  });
+  assert.equal(imgRes.ok, true);
+  if (!imgRes.ok || imgRes.data.mode !== 'image') return;
+
+  const draft = toDraftBatch({
+    mode: 'image',
+    context: imgRes.data.context,
+    items: imgRes.data.items.map((it) => ({
+      note: it.note,
+      shape: it.target.shape,
+      px: it.target.px,
+      arrow: it.target.arrow,
+    })),
+  });
+  assert.equal(draft.items.length, 1);
+  const imgMd = formatBatchMarkdown(draft, { draft: 'preview' });
+  assert.match(imgMd, /`\(200, 150\) → \(500, 100\)` px · 位移 `Δx \+300, Δy -50` px/);
+
+  const webRes = validateSubmitRequest({
+    mode: 'web',
+    context: { url: 'http://localhost:3000/', title: 'App', viewport: { width: 1280, height: 800, dpr: 2 } },
+    items: [
+      {
+        note: '',
+        target: {
+          kind: 'web',
+          selector: 'button#cta',
+          breadcrumb: ['header', 'button#cta'],
+          tagName: 'button',
+          rect: { x: 100, y: 40, w: 80, h: 32 },
+          outerHtmlSnippet: '<button id="cta">Go</button>',
+          move: { from: { x: 140, y: 56 }, to: { x: 420, y: 56 }, destinationSelector: 'div.header-right' },
+        },
+      },
+    ],
+  });
+  assert.equal(webRes.ok, true);
+  if (!webRes.ok || webRes.data.mode !== 'web') return;
+
+  const webMd = formatBatchMarkdown(
+    toDraftBatch({ mode: 'web', context: webRes.data.context, items: webRes.data.items }),
+    { draft: 'offline' },
+  );
+  assert.match(webMd, /`\(140, 56\) → \(420, 56\)` CSS px · 位移 `Δx \+280, Δy 0` CSS px/);
+  assert.match(webMd, /`div\.header-right`/);
 });

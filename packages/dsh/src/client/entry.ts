@@ -28,6 +28,7 @@ interface BatchSummaryCard {
   targetLabel: string;
   previewNotes: string[];
   assets?: {
+    indexUrl?: string;
     originalUrl?: string;
     cropUrls: string[];
   };
@@ -44,8 +45,9 @@ interface BatchDetailPayload {
       note: string;
       target: {
         kind: 'web' | 'image';
-        shape?: 'box' | 'point';
+        shape?: 'box' | 'point' | 'arrow';
         px?: { x: number; y: number; w: number; h: number };
+        arrow?: { from: { x: number; y: number }; to: { x: number; y: number } };
       };
     }>;
   };
@@ -264,8 +266,14 @@ function createHistoryPanel(ctx: DshPluginContext) {
           .filter((it) => it.target.kind === 'image' && it.target.px)
           .map((it) => ({
             id: it.id,
-            shape: it.target.shape === 'point' ? 'point' : 'box',
+            shape:
+              it.target.shape === 'point'
+                ? 'point'
+                : it.target.shape === 'arrow'
+                  ? 'arrow'
+                  : 'box',
             px: it.target.px!,
+            ...(it.target.arrow ? { arrow: it.target.arrow } : {}),
             note: it.note,
           }));
 
@@ -564,10 +572,18 @@ function createHistoryPanel(ctx: DshPluginContext) {
                         b.previewNotes.map((note, idx) => h('li', { key: idx }, note)),
                       )
                     : null,
-                  b.assets?.originalUrl || (b.assets?.cropUrls?.length ?? 0) > 0
+                  b.assets?.indexUrl || b.assets?.originalUrl || (b.assets?.cropUrls?.length ?? 0) > 0
                     ? h(
                         'div',
                         { className: 'p2a-dsh-thumbs' },
+                        b.assets?.indexUrl
+                          ? h('img', {
+                              className: 'p2a-dsh-thumb',
+                              src: b.assets.indexUrl,
+                              alt: '全局索引图',
+                              title: '带编号全局索引图',
+                            })
+                          : null,
                         b.assets?.originalUrl
                           ? h('img', {
                               className: 'p2a-dsh-thumb',
@@ -582,7 +598,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                             className: 'p2a-dsh-thumb',
                             src: cropUrl,
                             alt: `切片 #${idx + 1}`,
-                            title: `无字局部切片 #${idx + 1}`,
+                            title: `含周边无字切片 #${idx + 1}`,
                           }),
                         ),
                       )

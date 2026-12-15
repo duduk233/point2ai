@@ -34,7 +34,7 @@ const API_BASE = '/point2ai/api';
 
 function openAnnotatorSession(
   options: OpenImageAnnotatorOptions,
-  initialTool: 'box' | 'point' = 'box',
+  initialTool: 'box' | 'arrow' | 'point' = 'box',
   naturalSizeHint?: { width: number; height: number },
 ): ImageAnnotatorHandle {
   const initialItems =
@@ -156,7 +156,7 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     }
   };
 
-  const launchAnnotator = (match: HTMLElement, tool: 'box' | 'point' = 'box') => {
+  const launchAnnotator = (match: HTMLElement, tool: 'box' | 'arrow' | 'point' = 'box') => {
     const latestInfo = extractLightboxImageInfo(match);
     if (!latestInfo || activeSession) return;
     if (triggerDock) triggerDock.hidden = true;
@@ -208,6 +208,10 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
       e.preventDefault();
       e.stopPropagation();
       launchAnnotator(activeLightbox, 'box');
+    } else if (lower === 'a') {
+      e.preventDefault();
+      e.stopPropagation();
+      launchAnnotator(activeLightbox, 'arrow');
     } else if (lower === 'p') {
       e.preventDefault();
       e.stopPropagation();
@@ -254,7 +258,7 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
 
     const subHint = document.createElement('div');
     subHint.className = 'p2a-lb-trigger-hint';
-    subHint.textContent = '拖拽画框或按 B / P 标记，不涂鸦原图';
+    subHint.textContent = '拖拽画框或按 B / A / P 标记，不涂鸦原图';
 
     pill.addEventListener('mousedown', (e) => e.stopPropagation());
     pill.addEventListener('click', (e) => {

@@ -190,6 +190,14 @@ test('Hub HTTP server handles CORS, staging, batch CRUD, latest markdown, and an
     const origAssetBuf = Buffer.from(await origAssetRes.arrayBuffer());
     assert.equal(origAssetBuf.equals(png), true);
 
+    const indexAssetRes = await fetch(
+      `${url}/api/batches/${imgBatchJson.batch.id}/assets/index.png`,
+    );
+    assert.equal(indexAssetRes.status, 200);
+    assert.equal(indexAssetRes.headers.get('content-type'), 'image/png');
+    const indexAssetBuf = Buffer.from(await indexAssetRes.arrayBuffer());
+    assert.equal(indexAssetBuf.subarray(0, 8).equals(png.subarray(0, 8)), true);
+
     const cropAssetRes = await fetch(
       `${url}/api/batches/${imgBatchJson.batch.id}/assets/crops/item-1.png`,
     );

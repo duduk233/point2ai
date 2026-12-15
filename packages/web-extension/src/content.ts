@@ -1,8 +1,10 @@
-import type {
-  RectPx,
-  SubmitWebBatchRequest,
-  WebElementReference,
-  WebTarget,
+import {
+  describeDisplacement,
+  type RectPx,
+  type SubmitWebBatchRequest,
+  type WebElementReference,
+  type WebMoveIntent,
+  type WebTarget,
 } from '@point2ai/protocol';
 import type {
   CaptureScreenshotResponse,
@@ -48,9 +50,13 @@ import {
   resolvePinPosition,
 } from './utils.js';
 
-type PickerToolMode = 'box' | 'element';
+type PickerToolMode = 'box' | 'arrow' | 'element';
+
+const WEB_SVG_NS = 'http://www.w3.org/2000/svg';
 
 interface DragState {
+  mode: 'box' | 'arrow';
+  sourceEl?: Element | null;
   startX: number;
   startY: number;
   curX: number;
@@ -63,6 +69,7 @@ interface AnnotatedItemDraft {
   element: Element;
   elements: Element[];
   selectionRect?: RectPx;
+  move?: WebMoveIntent;
   scrollAtCapture?: Point2D;
   note: string;
   confirmed: boolean;
@@ -71,6 +78,7 @@ interface AnnotatedItemDraft {
 
 interface ItemDomNodes {
   box: HTMLDivElement;
+  arrowSvg: SVGSVGElement;
   pin: HTMLButtonElement;
   pinNumEl: HTMLSpanElement;
   pinTipEl: HTMLSpanElement;
@@ -123,6 +131,7 @@ class Point2AiOverlay {
   private hoverBoxEl: HTMLDivElement | null = null;
   private hoverPillEl: HTMLDivElement | null = null;
   private dragBoxEl: HTMLDivElement | null = null;
+  private dragArrowSvgEl: SVGSVGElement | null = null;
   private dragPillEl: HTMLDivElement | null = null;
   private previewMatchesEl: HTMLDivElement | null = null;
   private itemsLayerEl: HTMLDivElement | null = null;
@@ -139,6 +148,7 @@ class Point2AiOverlay {
   private popoverDeleteBtn: HTMLButtonElement | null = null;
   private hudEl: HTMLDivElement | null = null;
   private modeBoxBtnEl: HTMLButtonElement | null = null;
+  private modeArrowBtnEl: HTMLButtonElement | null = null;
   private modeElementBtnEl: HTMLButtonElement | null = null;
   private listToggleBtnEl: HTMLButtonElement | null = null;
   private listDropdownEl: HTMLDivElement | null = null;
@@ -274,6 +284,10 @@ class Point2AiOverlay {
       this.setToolMode('box');
     });
 
+    this.modeArrowBtnEl?.addEventListener('click', () => {
+      this.setToolMode('arrow');
+    });
+
     this.modeElementBtnEl?.addEventListener('click', () => {
       this.setToolMode('element');
     });
@@ -393,9 +407,9 @@ class Point2AiOverlay {
   }
 
   private renderToolMode(): void {
-    const isBox = this.toolMode === 'box';
-    this.modeBoxBtnEl?.classList.toggle('is-active', isBox);
-    this.modeElementBtnEl?.classList.toggle('is-active', !isBox);
+    this.modeBoxBtnEl?.classList.toggle('is-active', this.toolMode === 'box');
+    this.modeArrowBtnEl?.classList.toggle('is-active', this.toolMode === 'arrow');
+    this.modeElementBtnEl?.classList.toggle('is-active', this.toolMode === 'element');
   }
 
   private resetDragState(): void {
@@ -403,6 +417,10 @@ class Point2AiOverlay {
     this.dragMatchedEls = [];
     this.dragRafPending = false;
     if (this.dragBoxEl) this.dragBoxEl.style.display = 'none';
+    if (this.dragArrowSvgEl) {
+      this.dragArrowSvgEl.style.display = 'none';
+      this.dragArrowSvgEl.replaceChildren();
+    }
     if (this.dragPillEl) this.dragPillEl.style.display = 'none';
     this.renderMatchHighlights();
   }
@@ -552,6 +570,17 @@ class Point2AiOverlay {
 
     if (this.toolMode === 'box') {
       this.dragState = {
+        mode: 'box',
+        startX: event.clientX,
+        startY: event.clientY,
+        curX: event.clientX,
+        curY: event.clientY,
+        active: false,
+      };
+    } else if (this.toolMode === 'arrow') {
+      this.dragState = {
+        mode: 'arrow',
+        sourceEl: this.pickTargetAt(event.clientX, event.clientY),
         startX: event.clientX,
         startY: event.clientY,
         curX: event.clientX,
@@ -668,6 +697,33 @@ class Point2AiOverlay {
 
     if (event.button !== 0) return;
 
+    if (finished.mode === 'arrow') {
+      const dist = Math.hypot(
+        event.clientX - finished.startX,
+        event.clientY - finished.startY,
+      );
+      if (!finished.active || dist < 8) {
+        this.showSnackbar('请从待移动元素按住拖拽至目标位置画出移位箭头');
+        return;
+      }
+      const sourceEl = finished.sourceEl ?? this.pickTargetAt(finished.startX, finished.startY);
+      if (!sourceEl) {
+        this.showSnackbar('箭头起点未命中可移动的网页元素');
+        return;
+      }
+      const destEl = this.pickTargetAt(event.clientX, event.clientY);
+      const destinationSelector =
+        destEl && destEl !== sourceEl && !sourceEl.contains(destEl)
+          ? buildCssSelector(destEl)
+          : undefined;
+      this.selectElementMove(sourceEl, {
+        from: { x: Math.round(finished.startX), y: Math.round(finished.startY) },
+        to: { x: Math.round(event.clientX), y: Math.round(event.clientY) },
+        ...(destinationSelector ? { destinationSelector } : {}),
+      });
+      return;
+    }
+
     if (finished.active) {
       const dragRect = normalizeDragRect(
         finished.startX,
@@ -706,6 +762,7 @@ class Point2AiOverlay {
 
     if (Date.now() < this.suppressNextClickUntil) return;
     if (event.button !== 0) return;
+    if (this.toolMode === 'arrow') return;
 
     const target = this.pickTargetAt(event.clientX, event.clientY);
     if (!target) return;
@@ -750,6 +807,9 @@ class Point2AiOverlay {
       if (lower === 'b') {
         event.preventDefault();
         this.setToolMode('box');
+      } else if (lower === 'a') {
+        event.preventDefault();
+        this.setToolMode('arrow');
       } else if (lower === 'p') {
         event.preventDefault();
         this.setToolMode('element');
@@ -797,7 +857,11 @@ class Point2AiOverlay {
     };
   }
 
-  private captureDraftTarget(elements: Element[], selectionRect?: RectPx): WebTarget {
+  private captureDraftTarget(
+    elements: Element[],
+    selectionRect?: RectPx,
+    move?: WebMoveIntent,
+  ): WebTarget {
     const connected = elements.filter((el) => el.isConnected);
     const activeEls = connected.length > 0 ? connected : elements;
     const refs = activeEls.map((el) => this.captureElementReference(el));
@@ -811,6 +875,7 @@ class Point2AiOverlay {
       rect: unionRect,
       ...(selectionRect ? { selectionRect } : {}),
       ...(refs.length > 1 ? { references: refs } : {}),
+      ...(move ? { move } : {}),
     };
   }
 
@@ -818,7 +883,7 @@ class Point2AiOverlay {
     if (!this.activeItemId) return;
     const current = this.items.find((i) => i.id === this.activeItemId);
     const trimmed = this.popoverTextareaEl?.value.trim() ?? '';
-    if (trimmed || (current && current.elements.length > 1)) {
+    if (trimmed || (current && (current.elements.length > 1 || Boolean(current.move)))) {
       this.confirmActivePopover();
     } else if (current && !current.confirmed) {
       this.items = this.items.filter((i) => i.id !== current.id);
@@ -849,6 +914,30 @@ class Point2AiOverlay {
       note: '',
       confirmed: false,
       target: this.captureDraftTarget([el]),
+    };
+
+    this.items.push(draft);
+    this.renderItems();
+    this.openPopover(draft.id);
+    this.renderAll();
+  }
+
+  private selectElementMove(el: Element, move: WebMoveIntent): void {
+    if (this.listOpen) {
+      this.toggleListDropdown(false);
+    }
+    this.flushOpenPopoverBeforeSwitch();
+
+    const captureScroll = { x: window.scrollX, y: window.scrollY };
+    const draft: AnnotatedItemDraft = {
+      id: `item_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      element: el,
+      elements: [el],
+      move,
+      scrollAtCapture: captureScroll,
+      note: '',
+      confirmed: false,
+      target: this.captureDraftTarget([el], undefined, move),
     };
 
     this.items.push(draft);
@@ -928,9 +1017,11 @@ class Point2AiOverlay {
     item.element = parent;
     item.elements = [parent];
     item.selectionRect = undefined;
-    item.scrollAtCapture = undefined;
+    if (!item.move) {
+      item.scrollAtCapture = undefined;
+    }
     item.note = this.popoverTextareaEl?.value ?? item.note;
-    item.target = this.captureDraftTarget([parent]);
+    item.target = this.captureDraftTarget([parent], undefined, item.move);
 
     this.openPopover(item.id);
     this.renderAll();
@@ -953,7 +1044,14 @@ class Point2AiOverlay {
   private syncConfirmButtonLabel(): void {
     if (!this.popoverConfirmBtn || !this.popoverTextareaEl) return;
     const hasNote = this.popoverTextareaEl.value.trim().length > 0;
-    this.popoverConfirmBtn.textContent = hasNote ? '确认 (Enter)' : '仅引用 (Enter)';
+    const activeItem = this.activeItemId
+      ? this.items.find((i) => i.id === this.activeItemId)
+      : undefined;
+    this.popoverConfirmBtn.textContent = hasNote
+      ? '确认 (Enter)'
+      : activeItem?.move
+        ? '确认移位 (Enter)'
+        : '仅引用 (Enter)';
   }
 
   private renderPopoverRefChips(item: AnnotatedItemDraft): void {
@@ -1026,6 +1124,10 @@ class Point2AiOverlay {
         this.popoverChipEl.textContent = `框选 ${item.elements.length} 个组件引用`;
         this.popoverChipEl.title =
           item.target.references?.map((r) => r.selector).join('\n') || item.target.selector;
+      } else if (item.move) {
+        const moveDesc = describeDisplacement(item.move.from, item.move.to, 'px');
+        this.popoverChipEl.textContent = `${item.target.selector} · ${moveDesc}`;
+        this.popoverChipEl.title = `${item.target.selector} (${item.move.from.x},${item.move.from.y}) → (${item.move.to.x},${item.move.to.y})`;
       } else {
         this.popoverChipEl.textContent = item.target.selector;
         this.popoverChipEl.title = item.target.selector;
@@ -1069,7 +1171,7 @@ class Point2AiOverlay {
     item.note = this.popoverTextareaEl.value.trim();
     item.confirmed = true;
     if (item.elements.some((el) => el.isConnected)) {
-      item.target = this.captureDraftTarget(item.elements, item.selectionRect);
+      item.target = this.captureDraftTarget(item.elements, item.selectionRect, item.move);
     }
     this.activeItemId = null;
     this.focusedRefEl = null;
@@ -1177,8 +1279,105 @@ class Point2AiOverlay {
     this.hoverPillEl.style.left = `${pos.left}px`;
   }
 
+  private populateArrowSvg(
+    svg: SVGSVGElement,
+    fx: number,
+    fy: number,
+    tx: number,
+    ty: number,
+    dashed: boolean,
+  ): void {
+    svg.replaceChildren();
+    const vx = tx - fx;
+    const vy = ty - fy;
+    const len = Math.max(1, Math.hypot(vx, vy));
+    const ux = vx / len;
+    const uy = vy / len;
+    const nx = -uy;
+    const ny = ux;
+    const headLen = Math.min(len * 0.55, 15);
+    const headHalfW = 7.5;
+    const bx = tx - ux * headLen;
+    const by = ty - uy * headLen;
+
+    const halo = document.createElementNS(WEB_SVG_NS, 'line');
+    halo.setAttribute('x1', String(fx));
+    halo.setAttribute('y1', String(fy));
+    halo.setAttribute('x2', String(bx));
+    halo.setAttribute('y2', String(by));
+    halo.setAttribute('stroke', '#ffffff');
+    halo.setAttribute('stroke-width', '5.5');
+    halo.setAttribute('stroke-linecap', 'round');
+    if (dashed) halo.setAttribute('stroke-dasharray', '6 4');
+    svg.appendChild(halo);
+
+    const shaft = document.createElementNS(WEB_SVG_NS, 'line');
+    shaft.setAttribute('x1', String(fx));
+    shaft.setAttribute('y1', String(fy));
+    shaft.setAttribute('x2', String(bx));
+    shaft.setAttribute('y2', String(by));
+    shaft.setAttribute('stroke', 'var(--md-sys-color-primary)');
+    shaft.setAttribute('stroke-width', '2.8');
+    shaft.setAttribute('stroke-linecap', 'round');
+    if (dashed) shaft.setAttribute('stroke-dasharray', '6 4');
+    svg.appendChild(shaft);
+
+    const origin = document.createElementNS(WEB_SVG_NS, 'circle');
+    origin.setAttribute('cx', String(fx));
+    origin.setAttribute('cy', String(fy));
+    origin.setAttribute('r', '4.2');
+    origin.setAttribute('fill', 'var(--md-sys-color-primary)');
+    origin.setAttribute('stroke', '#ffffff');
+    origin.setAttribute('stroke-width', '1.6');
+    svg.appendChild(origin);
+
+    const head = document.createElementNS(WEB_SVG_NS, 'polygon');
+    head.setAttribute(
+      'points',
+      `${tx},${ty} ${bx + nx * headHalfW},${by + ny * headHalfW} ${bx - nx * headHalfW},${by - ny * headHalfW}`,
+    );
+    head.setAttribute('fill', 'var(--md-sys-color-primary)');
+    head.setAttribute('stroke', '#ffffff');
+    head.setAttribute('stroke-width', '1.5');
+    head.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(head);
+  }
+
   private renderDragSelection(): void {
     if (!this.dragBoxEl || !this.dragPillEl || !this.dragState?.active) return;
+
+    if (this.dragState.mode === 'arrow') {
+      this.dragBoxEl.style.display = 'none';
+      const { startX, startY, curX, curY, sourceEl } = this.dragState;
+      if (this.dragArrowSvgEl) {
+        this.populateArrowSvg(this.dragArrowSvgEl, startX, startY, curX, curY, true);
+        this.dragArrowSvgEl.style.display = 'block';
+      }
+      this.dragMatchedEls = sourceEl && sourceEl.isConnected ? [sourceEl] : [];
+      this.renderMatchHighlights();
+
+      const dir = describeDisplacement({ x: startX, y: startY }, { x: curX, y: curY }, 'px');
+      this.dragPillEl.textContent = `箭头移位 · ${dir}`;
+      this.dragPillEl.style.display = 'block';
+
+      const pillW = this.dragPillEl.offsetWidth || 136;
+      const pillH = this.dragPillEl.offsetHeight || 24;
+      const pos = computeHoverPillPosition(
+        { left: curX - 8, top: curY - 8, bottom: curY + 8 },
+        pillW,
+        pillH,
+        window.innerWidth,
+        window.innerHeight,
+        this.getHudReserveHeight(),
+      );
+      this.dragPillEl.style.left = `${pos.left}px`;
+      this.dragPillEl.style.top = `${pos.top}px`;
+      return;
+    }
+
+    if (this.dragArrowSvgEl) {
+      this.dragArrowSvgEl.style.display = 'none';
+    }
     const r = normalizeDragRect(
       this.dragState.startX,
       this.dragState.startY,
@@ -1337,12 +1536,20 @@ class Point2AiOverlay {
   private getOrCreateItemNodes(itemId: string): ItemDomNodes | null {
     if (!this.itemsLayerEl) return null;
     const existing = this.itemNodes.get(itemId);
-    if (existing && existing.box.isConnected && existing.pin.isConnected) {
+    if (
+      existing &&
+      existing.box.isConnected &&
+      existing.arrowSvg.isConnected &&
+      existing.pin.isConnected
+    ) {
       return existing;
     }
 
     const box = document.createElement('div');
     box.className = 'p2a-item-box';
+
+    const arrowSvg = document.createElementNS(WEB_SVG_NS, 'svg');
+    arrowSvg.setAttribute('class', 'p2a-item-arrow');
 
     const pin = document.createElement('button');
     pin.type = 'button';
@@ -1370,10 +1577,12 @@ class Point2AiOverlay {
     });
 
     this.itemsLayerEl.appendChild(box);
+    this.itemsLayerEl.appendChild(arrowSvg);
     this.itemsLayerEl.appendChild(pin);
 
     const nodes: ItemDomNodes = {
       box,
+      arrowSvg,
       pin,
       pinNumEl,
       pinTipEl,
@@ -1391,6 +1600,7 @@ class Point2AiOverlay {
     for (const [id, nodes] of this.itemNodes.entries()) {
       if (!activeIds.has(id)) {
         nodes.box.remove();
+        nodes.arrowSvg.remove();
         nodes.pin.remove();
         this.itemNodes.delete(id);
       }
@@ -1408,6 +1618,7 @@ class Point2AiOverlay {
       if (!rect || isRectOutsideViewport(rect, vw, vh)) {
         nodes.visible = false;
         nodes.box.style.display = 'none';
+        nodes.arrowSvg.style.display = 'none';
         nodes.pin.style.display = 'none';
         return;
       }
@@ -1426,6 +1637,22 @@ class Point2AiOverlay {
       nodes.box.style.width = `${rect.width}px`;
       nodes.box.style.height = `${rect.height}px`;
 
+      if (item.move) {
+        const dx = item.scrollAtCapture ? window.scrollX - item.scrollAtCapture.x : 0;
+        const dy = item.scrollAtCapture ? window.scrollY - item.scrollAtCapture.y : 0;
+        this.populateArrowSvg(
+          nodes.arrowSvg,
+          Math.round(item.move.from.x - dx),
+          Math.round(item.move.from.y - dy),
+          Math.round(item.move.to.x - dx),
+          Math.round(item.move.to.y - dy),
+          false,
+        );
+        nodes.arrowSvg.style.display = 'block';
+      } else {
+        nodes.arrowSvg.style.display = 'none';
+      }
+
       const pinPos = resolvePinPosition(rect, vw, vh, placedPins);
       placedPins.push(pinPos);
       nodes.pinPos = pinPos;
@@ -1438,9 +1665,11 @@ class Point2AiOverlay {
       const tipText =
         trimmedNote ||
         (item.confirmed
-          ? item.elements.length > 1
-            ? `仅引用 · ${item.elements.length} 个组件`
-            : `仅引用 · ${item.target.selector}`
+          ? item.move
+            ? `移位 · ${describeDisplacement(item.move.from, item.move.to, 'px')}`
+            : item.elements.length > 1
+              ? `仅引用 · ${item.elements.length} 个组件`
+              : `仅引用 · ${item.target.selector}`
           : '');
       if (nodes.pinTipEl.textContent !== tipText) {
         nodes.pinTipEl.textContent = tipText;
@@ -1527,7 +1756,7 @@ class Point2AiOverlay {
       items: entries.map(({ item, note }) => ({
         note,
         target: item.elements.some((el) => el.isConnected)
-          ? this.captureDraftTarget(item.elements, item.selectionRect)
+          ? this.captureDraftTarget(item.elements, item.selectionRect, item.move)
           : item.target,
       })),
     };
@@ -1571,7 +1800,11 @@ class Point2AiOverlay {
       noteEl.className = 'p2a-list-note';
       noteEl.textContent =
         item.note.trim() ||
-        (item.confirmed ? '（仅引用组件）' : '（待补充修改说明）');
+        (item.confirmed
+          ? item.move
+            ? `移位（${describeDisplacement(item.move.from, item.move.to, 'px')}）`
+            : '（仅引用组件）'
+          : '（待补充修改说明）');
 
       const metaEl = document.createElement('span');
       metaEl.className = 'p2a-list-meta';
@@ -1671,7 +1904,11 @@ class Point2AiOverlay {
 
         const noteEl = document.createElement('span');
         noteEl.className = 'p2a-preview-row-note';
-        noteEl.textContent = note || '（仅引用组件）';
+        noteEl.textContent =
+          note ||
+          (item.move
+            ? `移位（${describeDisplacement(item.move.from, item.move.to, 'px')}）`
+            : '（仅引用组件）');
 
         const metaEl = document.createElement('span');
         metaEl.className = 'p2a-preview-row-meta';
@@ -1743,7 +1980,9 @@ class Point2AiOverlay {
           ? `已标 ${totalCount} 条 ▾`
           : this.toolMode === 'box'
             ? '拖框选区域或点击元素'
-            : '点击页面元素开始批注';
+            : this.toolMode === 'arrow'
+              ? '从元素按住拖箭头至新位置'
+              : '点击页面元素开始批注';
       this.listToggleBtnEl.disabled = totalCount === 0;
     }
 

@@ -76,6 +76,15 @@ test('MCP stdio server completes NDJSON initialize, tools/list, and tools/call r
             norm: { x: 0, y: 0, w: 0.5, h: 0.5 },
           },
         },
+        {
+          note: 'Soften highlight dot',
+          target: {
+            kind: 'image',
+            shape: 'point',
+            px: { x: 6, y: 6, w: 0, h: 0 },
+            norm: { x: 0.75, y: 0.75, w: 0, h: 0 },
+          },
+        },
       ],
       originalImageBase64: png.toString('base64'),
     });
@@ -141,7 +150,22 @@ test('MCP stdio server completes NDJSON initialize, tools/list, and tools/call r
       assert.equal(getContent.length, 2);
       assert.match(getContent[1]?.text ?? '', new RegExp(batch.id));
 
-      // point2ai_get_image (cropped item #1)
+      // point2ai_get_image (index overview)
+      const indexImgRes = await client.request('tools/call', {
+        name: 'point2ai_get_image',
+        arguments: { batchId: batch.id, kind: 'index' },
+      });
+      const indexImgContent = (
+        indexImgRes.result as {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+        }
+      ).content;
+      assert.equal(indexImgContent[0]?.type, 'text');
+      assert.match(indexImgContent[0]?.text ?? '', /Index overview image/);
+      assert.equal(indexImgContent[1]?.type, 'image');
+      assert.equal(indexImgContent[1]?.mimeType, 'image/png');
+
+      // point2ai_get_image (cropped box item #1 & point item #2)
       const imgRes = await client.request('tools/call', {
         name: 'point2ai_get_image',
         arguments: { batchId: batch.id, itemIndex: 1 },
@@ -154,6 +178,16 @@ test('MCP stdio server completes NDJSON initialize, tools/list, and tools/call r
       assert.equal(imgContent[1]?.type, 'image');
       assert.equal(imgContent[1]?.mimeType, 'image/png');
       assert.ok((imgContent[1]?.data ?? '').length > 10);
+
+      const ptImgRes = await client.request('tools/call', {
+        name: 'point2ai_get_image',
+        arguments: { batchId: batch.id, itemIndex: 2 },
+      });
+      const ptImgContent = (
+        ptImgRes.result as { content: Array<{ type: string; text?: string; data?: string }> }
+      ).content;
+      assert.match(ptImgContent[0]?.text ?? '', /crop #2/);
+      assert.equal(ptImgContent[1]?.type, 'image');
 
       // point2ai_resolve_batch
       const resolveRes = await client.request('tools/call', {

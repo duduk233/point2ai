@@ -4,6 +4,7 @@ export * from './cropper.js';
 export * from './dashboard.js';
 export * from './http-utils.js';
 export * from './png-crop.js';
+export * from './png-index.js';
 export * from './store.js';
 export * from './server.js';
 export * from './tools.js';

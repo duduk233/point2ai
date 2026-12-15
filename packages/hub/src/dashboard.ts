@@ -1152,6 +1152,16 @@ export function renderWorkbenchHtml(): string {
               batch.mode === 'image' ||
               (batch.mode === 'web' && Boolean(batch.context.cleanScreenshotPath));
 
+            if (batch.mode === 'image' && batch.context.indexImagePath) {
+              thumbs.push(
+                buildThumbCard(
+                  '/api/batches/' + encodeURIComponent(batch.id) + '/assets/index.png',
+                  '全局索引图 · #1…#' + batch.items.length,
+                  batch.id + ' · 全局编号索引图',
+                ),
+              );
+            }
+
             if (hasOriginal) {
               thumbs.push(
                 buildThumbCard(
@@ -1171,11 +1181,29 @@ export function renderWorkbenchHtml(): string {
               const idxSpan = document.createElement('span');
               idxSpan.className = 'item-idx';
               idxSpan.textContent = '#' + item.index;
-              noteDiv.append(idxSpan, document.createTextNode(item.note));
+              const displayNote =
+                item.note ||
+                (item.target.kind === 'image' && item.target.shape === 'arrow'
+                  ? '位置调整（按箭头起点 → 终点移动）'
+                  : item.target.kind === 'web' && item.target.move
+                    ? '位置调整（按箭头起点 → 终点移动）'
+                    : '（仅引用）');
+              noteDiv.append(idxSpan, document.createTextNode(displayNote));
 
               const targetDiv = document.createElement('div');
               targetDiv.className = 'item-target';
               if (item.target.kind === 'web') {
+                const moveSuffix = item.target.move
+                  ? ' · 箭头 (' +
+                    item.target.move.from.x +
+                    ', ' +
+                    item.target.move.from.y +
+                    ') → (' +
+                    item.target.move.to.x +
+                    ', ' +
+                    item.target.move.to.y +
+                    ')'
+                  : '';
                 targetDiv.textContent =
                   item.target.selector +
                   ' · (' +
@@ -1186,18 +1214,42 @@ export function renderWorkbenchHtml(): string {
                   item.target.rect.w +
                   'x' +
                   item.target.rect.h +
-                  ')';
-              } else if (item.target.shape === 'box') {
-                targetDiv.textContent =
-                  '像素框 px(' +
-                  item.target.px.x +
-                  ', ' +
-                  item.target.px.y +
-                  ', ' +
-                  item.target.px.w +
-                  ', ' +
-                  item.target.px.h +
-                  ')';
+                  ')' +
+                  moveSuffix;
+              } else {
+                if (item.target.shape === 'arrow') {
+                  const arr = item.target.arrow || {
+                    from: { x: item.target.px.x, y: item.target.px.y },
+                    to: {
+                      x: item.target.px.x + item.target.px.w,
+                      y: item.target.px.y + item.target.px.h,
+                    },
+                  };
+                  targetDiv.textContent =
+                    '箭头移位 (' +
+                    arr.from.x +
+                    ', ' +
+                    arr.from.y +
+                    ') → (' +
+                    arr.to.x +
+                    ', ' +
+                    arr.to.y +
+                    ')';
+                } else if (item.target.shape === 'box') {
+                  targetDiv.textContent =
+                    '像素框 [' +
+                    item.target.px.x +
+                    ', ' +
+                    item.target.px.y +
+                    ', ' +
+                    (item.target.px.x + item.target.px.w) +
+                    ', ' +
+                    (item.target.px.y + item.target.px.h) +
+                    ']';
+                } else {
+                  targetDiv.textContent =
+                    '坐标点 px(' + item.target.px.x + ', ' + item.target.px.y + ')';
+                }
                 if (item.target.cropPath) {
                   thumbs.push(
                     buildThumbCard(
@@ -1206,14 +1258,11 @@ export function renderWorkbenchHtml(): string {
                         '/assets/crops/item-' +
                         item.index +
                         '.png',
-                      '切片 #' + item.index + ' · 零烧录',
+                      '切片 #' + item.index + ' · 含周边',
                       batch.id + ' · 无字局部切片 #' + item.index,
                     ),
                   );
                 }
-              } else {
-                targetDiv.textContent =
-                  '坐标点 px(' + item.target.px.x + ', ' + item.target.px.y + ')';
               }
 
               row.append(noteDiv, targetDiv);

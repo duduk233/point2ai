@@ -1,4 +1,4 @@
-import type { RectPx } from './types.js';
+import type { ArrowPx, ImageShape, PointPx, RectPx } from './types.js';
 
 export interface Point2D {
   x: number;
@@ -97,6 +97,80 @@ export function moveRect(rect: RectPx, deltaX: number, deltaY: number, bounds: S
 
 export function movePoint(pt: Point2D, deltaX: number, deltaY: number, bounds: Size2D): Point2D {
   return clampPointToImage({ x: pt.x + deltaX, y: pt.y + deltaY }, bounds);
+}
+
+export function rectFromArrow(arrow: ArrowPx): RectPx {
+  const x = Math.round(Math.min(arrow.from.x, arrow.to.x));
+  const y = Math.round(Math.min(arrow.from.y, arrow.to.y));
+  const w = Math.max(1, Math.round(Math.abs(arrow.to.x - arrow.from.x)));
+  const h = Math.max(1, Math.round(Math.abs(arrow.to.y - arrow.from.y)));
+  return { x, y, w, h };
+}
+
+export function arrowFromDrag(
+  start: Point2D,
+  current: Point2D,
+  bounds: Size2D,
+  minLength = 8,
+): ArrowPx | null {
+  const from = clampPointToImage(start, bounds);
+  const to = clampPointToImage(current, bounds);
+  if (Math.hypot(to.x - from.x, to.y - from.y) < minLength) {
+    return null;
+  }
+  return { from, to };
+}
+
+export function moveArrow(
+  arrow: ArrowPx,
+  deltaX: number,
+  deltaY: number,
+  bounds: Size2D,
+): ArrowPx {
+  const { width, height } = safeBounds(bounds);
+  const minX = Math.min(arrow.from.x, arrow.to.x);
+  const maxX = Math.max(arrow.from.x, arrow.to.x);
+  const minY = Math.min(arrow.from.y, arrow.to.y);
+  const maxY = Math.max(arrow.from.y, arrow.to.y);
+
+  const clampedDx = clamp(Math.round(deltaX), -minX, width - 1 - maxX);
+  const clampedDy = clamp(Math.round(deltaY), -minY, height - 1 - maxY);
+
+  return {
+    from: { x: Math.round(arrow.from.x + clampedDx), y: Math.round(arrow.from.y + clampedDy) },
+    to: { x: Math.round(arrow.to.x + clampedDx), y: Math.round(arrow.to.y + clampedDy) },
+  };
+}
+
+export function moveArrowEndpoint(
+  arrow: ArrowPx,
+  endpoint: 'from' | 'to',
+  nextPt: Point2D,
+  bounds: Size2D,
+  minLength = 4,
+): ArrowPx {
+  const clamped = clampPointToImage(nextPt, bounds);
+  const anchor = endpoint === 'from' ? arrow.to : arrow.from;
+  if (Math.hypot(clamped.x - anchor.x, clamped.y - anchor.y) < minLength) {
+    return {
+      from: { ...arrow.from },
+      to: { ...arrow.to },
+    };
+  }
+  return endpoint === 'from'
+    ? { from: clamped, to: { ...arrow.to } }
+    : { from: { ...arrow.from }, to: clamped };
+}
+
+export function describeDisplacement(from: PointPx, to: PointPx, unit = 'px'): string {
+  const dx = Math.round(to.x - from.x);
+  const dy = Math.round(to.y - from.y);
+  const parts: string[] = [];
+  if (dx > 0) parts.push(`向右 ${dx} ${unit}`);
+  else if (dx < 0) parts.push(`向左 ${Math.abs(dx)} ${unit}`);
+  if (dy > 0) parts.push(`向下 ${dy} ${unit}`);
+  else if (dy < 0) parts.push(`向上 ${Math.abs(dy)} ${unit}`);
+  return parts.length > 0 ? parts.join('、') : '原地';
 }
 
 export function resizeRect(
@@ -219,5 +293,97 @@ export function zoomAroundPoint(
     panX: anchorScreen.x - imagePt.x * clampedScale,
     panY: anchorScreen.y - imagePt.y * clampedScale,
     scale: clampedScale,
+  };
+}
+
+export interface ContextualCropOptions {
+  /** Relative padding added on each side of a box target (default 0.15 = 15%). */
+  boxPadRatio?: number;
+  /** Maximum minimum-padding floor in pixels for box targets on full-sized images (default 24). */
+  maxMinBoxPadPx?: number;
+  /** Relative padding added around an arrow's start..end span (default 0.2 = 20%). */
+  arrowPadRatio?: number;
+  /** Maximum minimum-padding floor around arrow endpoints so the full source element is visible (default 64). */
+  maxMinArrowPadPx?: number;
+  /** Relative radius around a point target based on min(imageWidth, imageHeight) (default 0.08 = 8%). */
+  pointRadiusRatio?: number;
+  /** Minimum point crop radius in pixels (default 4). */
+  minPointRadiusPx?: number;
+  /** Maximum point crop radius in pixels (default 96). */
+  maxPointRadiusPx?: number;
+}
+
+/**
+ * Compute a clean contextual crop rectangle around an image target (`box`, `point`, or `arrow`),
+ * expanding boxes by ~15% surrounding context, spanning arrows across `from..to` + surrounding margin,
+ * and giving point targets a local neighborhood patch, strictly clamped inside `[0, imageWidth] × [0, imageHeight]`.
+ */
+export function computeContextualCropRect(
+  target: { shape: ImageShape; px: RectPx; arrow?: ArrowPx },
+  imageSize: Size2D,
+  options: ContextualCropOptions = {},
+): RectPx {
+  const { width, height } = safeBounds(imageSize);
+  const minDim = Math.min(width, height);
+
+  if (target.shape === 'point') {
+    const ratio = options.pointRadiusRatio ?? 0.08;
+    const minR = options.minPointRadiusPx ?? 4;
+    const maxR = options.maxPointRadiusPx ?? 96;
+    const radius = clamp(
+      Math.round(minDim * ratio),
+      Math.min(minR, minDim),
+      Math.max(minR, maxR),
+    );
+    const cx = clamp(Math.round(target.px.x), 0, width - 1);
+    const cy = clamp(Math.round(target.px.y), 0, height - 1);
+    const left = Math.max(0, cx - radius);
+    const top = Math.max(0, cy - radius);
+    const right = Math.min(width, cx + radius);
+    const bottom = Math.min(height, cy + radius);
+    return {
+      x: left,
+      y: top,
+      w: Math.max(1, right - left),
+      h: Math.max(1, bottom - top),
+    };
+  }
+
+  if (target.shape === 'arrow') {
+    const span = target.arrow ? rectFromArrow(target.arrow) : target.px;
+    const ratio = options.arrowPadRatio ?? 0.2;
+    const maxMinPad = options.maxMinArrowPadPx ?? 64;
+    const minPad = Math.min(maxMinPad, Math.max(2, Math.round(minDim * 0.07)));
+    const padX = Math.max(minPad, Math.round(span.w * ratio));
+    const padY = Math.max(minPad, Math.round(span.h * ratio));
+
+    const left = clamp(Math.round(span.x) - padX, 0, width - 1);
+    const top = clamp(Math.round(span.y) - padY, 0, height - 1);
+    const right = clamp(Math.round(span.x + span.w) + padX, left + 1, width);
+    const bottom = clamp(Math.round(span.y + span.h) + padY, top + 1, height);
+    return {
+      x: left,
+      y: top,
+      w: right - left,
+      h: bottom - top,
+    };
+  }
+
+  const ratio = options.boxPadRatio ?? 0.15;
+  const maxMinPad = options.maxMinBoxPadPx ?? 24;
+  const minPad = Math.min(maxMinPad, Math.max(1, Math.round(minDim * 0.03)));
+  const padX = Math.max(minPad, Math.round(target.px.w * ratio));
+  const padY = Math.max(minPad, Math.round(target.px.h * ratio));
+
+  const left = clamp(Math.round(target.px.x) - padX, 0, width - 1);
+  const top = clamp(Math.round(target.px.y) - padY, 0, height - 1);
+  const right = clamp(Math.round(target.px.x + target.px.w) + padX, left + 1, width);
+  const bottom = clamp(Math.round(target.px.y + target.px.h) + padY, top + 1, height);
+
+  return {
+    x: left,
+    y: top,
+    w: right - left,
+    h: bottom - top,
   };
 }

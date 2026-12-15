@@ -1,3 +1,4 @@
+import { describeDisplacement } from '@point2ai/protocol';
 import type { ImageAnnotationDraft } from './canvas.ts';
 
 export type ImageDeliveryMode = 'annotated-image' | 'structured-text';
@@ -75,12 +76,22 @@ function drawOnCanvas(
   const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
 
   items.forEach((item, idx) => {
-    const note = item.note.trim();
-    if (!note) return;
+    const rawNote = item.note.trim();
+    if (!rawNote && item.shape !== 'arrow') return;
     const tag = `#${idx + 1}`;
+    const arrow =
+      item.shape === 'arrow'
+        ? (item.arrow ?? {
+            from: { x: item.px.x, y: item.px.y },
+            to: { x: item.px.x + item.px.w, y: item.px.y + item.px.h },
+          })
+        : undefined;
+    const note =
+      rawNote ||
+      (arrow ? `移至此处（${describeDisplacement(arrow.from, arrow.to)}）` : '');
 
     ctx.save();
-    // 1. Draw box or point marker
+    // 1. Draw box, arrow, or point marker
     if (item.shape === 'box') {
       const { x, y } = item.px;
       const bw = Math.max(4, item.px.w);
@@ -93,6 +104,62 @@ function drawOnCanvas(
       ctx.lineWidth = Math.max(2, Math.round(2.4 * s));
       ctx.strokeStyle = accent;
       ctx.strokeRect(x, y, bw, bh);
+    } else if (item.shape === 'arrow' && arrow) {
+      const fx = arrow.from.x;
+      const fy = arrow.from.y;
+      const tx = arrow.to.x;
+      const ty = arrow.to.y;
+      const vx = tx - fx;
+      const vy = ty - fy;
+      const len = Math.max(1, Math.hypot(vx, vy));
+      const ux = vx / len;
+      const uy = vy / len;
+      const nx = -uy;
+      const ny = ux;
+      const headLen = Math.min(len * 0.55, Math.round(16 * s));
+      const headHalfW = Math.round(8 * s);
+      const bx = tx - ux * headLen;
+      const by = ty - uy * headLen;
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // White halo shaft
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(bx, by);
+      ctx.lineWidth = Math.max(5, Math.round(5.5 * s));
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.stroke();
+
+      // Red inner shaft
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(bx, by);
+      ctx.lineWidth = Math.max(2.5, Math.round(3 * s));
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+
+      // Origin dot
+      ctx.beginPath();
+      ctx.arc(fx, fy, Math.max(4, Math.round(4.5 * s)), 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.5, Math.round(1.8 * s));
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      // Arrowhead triangle
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(bx + nx * headHalfW, by + ny * headHalfW);
+      ctx.lineTo(bx - nx * headHalfW, by - ny * headHalfW);
+      ctx.closePath();
+      ctx.lineWidth = Math.max(2.5, Math.round(2.8 * s));
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.fill();
     } else {
       ctx.beginPath();
       ctx.arc(item.px.x, item.px.y, Math.round(10 * s), 0, Math.PI * 2);
@@ -109,9 +176,19 @@ function drawOnCanvas(
     const boxW = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + padX * 2);
     const boxH = Math.ceil(lines.length * lineH + padY * 2);
 
-    const ax = item.px.x;
-    const ay = item.shape === 'box' ? item.px.y : item.px.y - 12;
-    const ah = item.shape === 'box' ? Math.max(4, item.px.h) : 24;
+    const ax = arrow ? arrow.from.x : item.px.x;
+    const ay =
+      item.shape === 'box'
+        ? item.px.y
+        : arrow
+          ? Math.min(arrow.from.y, arrow.to.y) - 8
+          : item.px.y - 12;
+    const ah =
+      item.shape === 'box'
+        ? Math.max(4, item.px.h)
+        : arrow
+          ? Math.max(20, Math.abs(arrow.to.y - arrow.from.y) + 16)
+          : 24;
 
     let bx = Math.round(clamp(ax, margin, w - margin - boxW));
     let by = ay - boxH - gap >= margin ? ay - boxH - gap : ay + ah + gap;

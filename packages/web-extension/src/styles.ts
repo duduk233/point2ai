@@ -977,6 +977,26 @@ export const CONTENT_STYLES = `
   display: inline-flex;
 }
 
+.p2a-drag-arrow,
+.p2a-item-arrow {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.p2a-drag-arrow {
+  display: none;
+  z-index: 2147483641;
+}
+
+.p2a-item-arrow {
+  display: none;
+  z-index: 2147483639;
+}
+
 @media (max-width: 540px) {
   .p2a-hud {
     flex-wrap: wrap;

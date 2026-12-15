@@ -1,7 +1,10 @@
+import { rectFromArrow } from './geometry.js';
 import type {
   AnnotationBatch,
+  ArrowPx,
   ImageAnnotationBatch,
   ImageContext,
+  ImageShape,
   RectPx,
   SubmitWebItemInput,
   WebAnnotationBatch,
@@ -22,13 +25,14 @@ export interface WebDraftBatchInput {
 export interface ImageDraftItemInput {
   id?: string;
   note: string;
-  shape: 'box' | 'point';
+  shape: ImageShape;
   px: RectPx;
+  arrow?: ArrowPx;
 }
 
 export interface ImageDraftBatchInput {
   mode: 'image';
-  context: Omit<ImageContext, 'originalImagePath'>;
+  context: Omit<ImageContext, 'originalImagePath' | 'indexImagePath'>;
   items: ReadonlyArray<ImageDraftItemInput>;
   expectAssets?: boolean;
 }
@@ -71,20 +75,31 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
   const expectAssets = input.expectAssets ?? true;
 
   const items = input.items
-    .filter((it) => it.note.trim().length > 0)
-    .map((it, idx) => ({
-      id: it.id || `item_${idx + 1}`,
-      index: idx + 1,
-      note: it.note.trim(),
-      target: {
-        kind: 'image' as const,
-        shape: it.shape,
-        px: it.px,
-        norm: normalizeRect(it.px, w, h),
-        ...(expectAssets && it.shape === 'box' ? { cropPath: PENDING_ASSET_PATH } : {}),
-      },
-      createdAt: now,
-    }));
+    .filter((it) => it.shape === 'arrow' || it.note.trim().length > 0)
+    .map((it, idx) => {
+      const px = it.shape === 'arrow' && it.arrow ? rectFromArrow(it.arrow) : it.px;
+      return {
+        id: it.id || `item_${idx + 1}`,
+        index: idx + 1,
+        note: it.note.trim(),
+        target: {
+          kind: 'image' as const,
+          shape: it.shape,
+          px,
+          norm: normalizeRect(px, w, h),
+          ...(it.shape === 'arrow' && it.arrow
+            ? {
+                arrow: {
+                  from: { x: Math.round(it.arrow.from.x), y: Math.round(it.arrow.from.y) },
+                  to: { x: Math.round(it.arrow.to.x), y: Math.round(it.arrow.to.y) },
+                },
+              }
+            : {}),
+          ...(expectAssets ? { cropPath: PENDING_ASSET_PATH } : {}),
+        },
+        createdAt: now,
+      };
+    });
 
   return {
     id: '',
@@ -98,6 +113,7 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
       width: w,
       height: h,
       originalImagePath: expectAssets ? PENDING_ASSET_PATH : '',
+      ...(expectAssets ? { indexImagePath: PENDING_ASSET_PATH } : {}),
     },
     items,
     summary: '',

@@ -9,6 +9,7 @@ export interface OverlayDomRefs {
   hoverBoxEl: HTMLDivElement | null;
   hoverPillEl: HTMLDivElement | null;
   dragBoxEl: HTMLDivElement | null;
+  dragArrowSvgEl: SVGSVGElement | null;
   dragPillEl: HTMLDivElement | null;
   previewMatchesEl: HTMLDivElement | null;
   itemsLayerEl: HTMLDivElement | null;
@@ -25,6 +26,7 @@ export interface OverlayDomRefs {
   popoverDeleteBtn: HTMLButtonElement | null;
   hudEl: HTMLDivElement | null;
   modeBoxBtnEl: HTMLButtonElement | null;
+  modeArrowBtnEl: HTMLButtonElement | null;
   modeElementBtnEl: HTMLButtonElement | null;
   listToggleBtnEl: HTMLButtonElement | null;
   listDropdownEl: HTMLDivElement | null;
@@ -55,6 +57,7 @@ export function createEmptyOverlayRefs(): OverlayDomRefs {
     hoverBoxEl: null,
     hoverPillEl: null,
     dragBoxEl: null,
+    dragArrowSvgEl: null,
     dragPillEl: null,
     previewMatchesEl: null,
     itemsLayerEl: null,
@@ -71,6 +74,7 @@ export function createEmptyOverlayRefs(): OverlayDomRefs {
     popoverDeleteBtn: null,
     hudEl: null,
     modeBoxBtnEl: null,
+    modeArrowBtnEl: null,
     modeElementBtnEl: null,
     listToggleBtnEl: null,
     listDropdownEl: null,
@@ -115,6 +119,7 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
     <div class="p2a-hover-pill"></div>
     <div class="p2a-preview-matches"></div>
     <div class="p2a-drag-box"></div>
+    <svg class="p2a-drag-arrow" aria-hidden="true"></svg>
     <div class="p2a-drag-pill"></div>
     <div class="p2a-items-layer"></div>
     <div class="p2a-popover" role="dialog" aria-label="point2ai 批注">
@@ -149,6 +154,7 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
       <span class="p2a-divider"></span>
       <div class="p2a-seg-group" role="group" aria-label="拾取模式">
         <button type="button" class="p2a-seg-btn is-active" data-mode="box">框选 (B)</button>
+        <button type="button" class="p2a-seg-btn" data-mode="arrow">箭头 (A)</button>
         <button type="button" class="p2a-seg-btn" data-mode="element">点选 (P)</button>
       </div>
       <span class="p2a-divider"></span>
@@ -201,6 +207,7 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
     hoverBoxEl: root.querySelector('.p2a-hover-box'),
     hoverPillEl: root.querySelector('.p2a-hover-pill'),
     dragBoxEl: root.querySelector('.p2a-drag-box'),
+    dragArrowSvgEl: root.querySelector('.p2a-drag-arrow'),
     dragPillEl: root.querySelector('.p2a-drag-pill'),
     previewMatchesEl: root.querySelector('.p2a-preview-matches'),
     itemsLayerEl: root.querySelector('.p2a-items-layer'),
@@ -217,6 +224,7 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
     popoverDeleteBtn: root.querySelector('[data-action="delete"]'),
     hudEl: root.querySelector('.p2a-hud'),
     modeBoxBtnEl: root.querySelector('[data-mode="box"]'),
+    modeArrowBtnEl: root.querySelector('[data-mode="arrow"]'),
     modeElementBtnEl: root.querySelector('[data-mode="element"]'),
     listToggleBtnEl: root.querySelector('[data-action="toggle-list"]'),
     listDropdownEl: root.querySelector('.p2a-list-dropdown'),

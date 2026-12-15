@@ -31,6 +31,9 @@ export function saveImageDraft(key: string, items: readonly LiveAnnotationDraftI
       id: it.id,
       shape: it.shape,
       px: { ...it.px },
+      ...(it.arrow
+        ? { arrow: { from: { ...it.arrow.from }, to: { ...it.arrow.to } } }
+        : {}),
       note: it.note,
     })),
   );
@@ -43,6 +46,9 @@ export function getImageDraft(key: string): LiveAnnotationDraftItem[] {
     id: it.id,
     shape: it.shape,
     px: { ...it.px },
+    ...(it.arrow
+      ? { arrow: { from: { ...it.arrow.from }, to: { ...it.arrow.to } } }
+      : {}),
     note: it.note,
   }));
 }

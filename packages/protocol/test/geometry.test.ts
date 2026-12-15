@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  arrowFromDrag,
   clampBoxToImage,
   clampPointToImage,
+  computeContextualCropRect,
   computePopoverPosition,
+  describeDisplacement,
   fitImageToViewport,
   imageToScreen,
   isMacPlatform,
+  moveArrow,
+  moveArrowEndpoint,
   movePoint,
   moveRect,
+  rectFromArrow,
   rectFromDrag,
   resizeRect,
   screenToImage,
@@ -167,4 +173,30 @@ test('isMacPlatform detects macOS vs Windows/Linux accurately', () => {
   assert.equal(isMacPlatform('macOS', ''), true);
   assert.equal(isMacPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0)'), false);
   assert.equal(isMacPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)'), false);
+});
+
+test('computeContextualCropRect and arrow helpers preserve bounds and displacement invariants', () => {
+  const box = { x: 200, y: 100, w: 120, h: 40 };
+  const boxCrop = computeContextualCropRect({ shape: 'box', px: box }, HD);
+  assert.ok(boxCrop.x < box.x && boxCrop.y < box.y);
+  assert.ok(boxCrop.x + boxCrop.w > box.x + box.w && boxCrop.y + boxCrop.h > box.y + box.h);
+
+  const ptCrop = computeContextualCropRect({ shape: 'point', px: { x: 10, y: 10, w: 0, h: 0 } }, HD);
+  assert.equal(ptCrop.x, 0);
+  assert.equal(ptCrop.y, 0);
+  assert.ok(ptCrop.w > 10 && ptCrop.h > 10);
+
+  assert.equal(arrowFromDrag({ x: 10, y: 10 }, { x: 13, y: 14 }, HD, 8), null);
+  const arr = arrowFromDrag({ x: 500, y: 400 }, { x: 260, y: 280 }, HD, 8)!;
+  assert.equal(describeDisplacement(arr.from, arr.to), '向左 240 px、向上 120 px');
+
+  const arrowCrop = computeContextualCropRect({ shape: 'arrow', px: rectFromArrow(arr), arrow: arr }, HD);
+  assert.ok(arrowCrop.x < 260 && arrowCrop.x + arrowCrop.w > 500);
+
+  const clampedMove = moveArrow(arr, -400, -400, HD);
+  assert.equal(clampedMove.to.x - clampedMove.from.x, -240);
+  assert.equal(clampedMove.to.y - clampedMove.from.y, -120);
+
+  const adjusted = moveArrowEndpoint(arr, 'to', { x: 600, y: 400 }, HD);
+  assert.deepEqual(adjusted, { from: { x: 500, y: 400 }, to: { x: 600, y: 400 } });
 });

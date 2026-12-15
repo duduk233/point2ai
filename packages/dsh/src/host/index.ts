@@ -34,6 +34,7 @@ export const API_PREFIX = '/point2ai/api';
 const MAX_SMALL_JSON_BYTES = 1024 * 1024;
 
 export interface BatchAssetPreview {
+  indexUrl?: string;
   originalUrl?: string;
   cropUrls: string[];
 }
@@ -53,9 +54,13 @@ export interface DshBatchCard {
 
 function buildAssetPreview(batch: AnnotationBatch): BatchAssetPreview {
   const cropUrls: string[] = [];
+  let indexUrl: string | undefined;
   let originalUrl: string | undefined;
 
   if (batch.mode === 'image') {
+    if (batch.context.indexImagePath) {
+      indexUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/index.png`;
+    }
     if (batch.context.originalImagePath) {
       originalUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/original.png`;
     }
@@ -71,7 +76,7 @@ function buildAssetPreview(batch: AnnotationBatch): BatchAssetPreview {
     originalUrl = `${API_PREFIX}/batches/${encodeURIComponent(batch.id)}/assets/original.png`;
   }
 
-  return { originalUrl, cropUrls };
+  return { indexUrl, originalUrl, cropUrls };
 }
 
 function resolveEmbeddedAnnotatorDistDir(): string | undefined {

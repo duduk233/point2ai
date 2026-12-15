@@ -10,6 +10,7 @@ import {
   encodePng,
   getImageDimensions,
   parsePngHeader,
+  renderIndexPngBuffer,
 } from '../src/index.js';
 
 function createQuadrantRgbPng(width = 20, height = 20): Buffer {
@@ -127,4 +128,64 @@ test('cropCleanImage and getImageDimensions read/write files cleanly', async () 
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('renderIndexPngBuffer renders numbered Set-of-Mark index PNG and downscales oversized images without mutating source', () => {
+  const w = 320;
+  const h = 240;
+  const bg = new Uint8Array(w * h * 3).fill(240);
+  const srcPng = encodePng(w, h, 2, bg);
+
+  const rendered = renderIndexPngBuffer(
+    srcPng,
+    [
+      { index: 1, shape: 'box', px: { x: 40, y: 60, w: 80, h: 40 } },
+      { index: 2, shape: 'point', px: { x: 240, y: 160, w: 0, h: 0 } },
+      {
+        index: 3,
+        shape: 'arrow',
+        px: { x: 80, y: 160, w: 120, h: 30 },
+        arrow: { from: { x: 80, y: 190 }, to: { x: 200, y: 160 } },
+      },
+    ],
+    { maxDimension: 1280 },
+  );
+  assert.equal(rendered.width, 320);
+  assert.equal(rendered.height, 240);
+  assert.equal(rendered.scale, 1);
+
+  const decoded = decodePngPixels(rendered.buffer);
+  assert.equal(decoded.channels, 4);
+
+  // Small box interior (16x16 < 24px tint threshold) remains clean 240 gray while outset border & badge contain vivid red (#D93025)
+  const smallRendered = renderIndexPngBuffer(srcPng, [
+    { index: 1, shape: 'box', px: { x: 100, y: 100, w: 16, h: 16 } },
+  ]);
+  const smallDecoded = decodePngPixels(smallRendered.buffer);
+  const centerIdx = (108 * w + 108) * 4;
+  assert.equal(smallDecoded.pixels[centerIdx], 240);
+  assert.equal(smallDecoded.pixels[centerIdx + 1], 240);
+  assert.equal(smallDecoded.pixels[centerIdx + 2], 240);
+
+  let accentPixelCount = 0;
+  for (let i = 0; i < decoded.pixels.length; i += 4) {
+    if (
+      decoded.pixels[i] === 217 &&
+      decoded.pixels[i + 1] === 48 &&
+      decoded.pixels[i + 2] === 37
+    ) {
+      accentPixelCount += 1;
+    }
+  }
+  assert.ok(accentPixelCount > 100, `Expected vivid red marker/badge pixels, got ${accentPixelCount}`);
+
+  // Downscaling check (320x240 capped to maxDimension=160 -> 160x120)
+  const downscaled = renderIndexPngBuffer(
+    srcPng,
+    [{ index: 1, shape: 'box', px: { x: 40, y: 60, w: 80, h: 40 } }],
+    { maxDimension: 160 },
+  );
+  assert.equal(downscaled.width, 160);
+  assert.equal(downscaled.height, 120);
+  assert.equal(downscaled.scale, 0.5);
 });

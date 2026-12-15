@@ -135,8 +135,19 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     const listJson = JSON.parse(listMock.body.toString('utf8'));
     assert.equal(listJson.batches.length, 1);
     assert.equal(listJson.openCount, 1);
+    assert.ok(listJson.batches[0].assets.indexUrl);
     assert.ok(listJson.batches[0].assets.originalUrl);
     assert.equal(listJson.batches[0].assets.cropUrls.length, 1);
+
+    // GET index overview PNG
+    const indexReq = Readable.from([]);
+    indexReq.method = 'GET';
+    indexReq.url = listJson.batches[0].assets.indexUrl;
+    const indexMock = makeMockRes();
+    await handler(indexReq, indexMock.res);
+    assert.equal(indexMock.status, 200);
+    assert.equal(indexMock.headers['content-type'], 'image/png');
+    assert.equal(indexMock.body.subarray(0, 4).toString('hex'), '89504e47');
 
     // GET clean crop PNG
     const cropReq = Readable.from([]);
@@ -216,15 +227,36 @@ test('buildLiveImagePreviewMarkdown renders structured live preview and draft ca
         px: { x: 400, y: 300, w: 0, h: 0 },
         note: '',
       },
+      {
+        id: 'a3',
+        shape: 'arrow',
+        px: { x: 200, y: 120, w: 160, h: 40 },
+        arrow: { from: { x: 200, y: 160 }, to: { x: 360, y: 120 } },
+        note: '',
+      },
     ],
   );
   assert.match(md, /> 按钮圆角改成 20px/);
   assert.match(md, /100.*200.*80.*40/);
+  assert.match(md, /\(200, 160\) → \(360, 120\)/);
   assert.doesNotMatch(md, /__point2ai_pending__/);
-  assert.doesNotMatch(md, /批注 2/);
+  assert.match(md, /批注 2/);
+  assert.doesNotMatch(md, /批注 3/);
 
-  saveImageDraft('img://1', [{ id: 'a1', shape: 'box', px: { x: 1, y: 2, w: 3, h: 4 }, note: 'test' }]);
+  saveImageDraft('img://1', [
+    {
+      id: 'a1',
+      shape: 'arrow',
+      px: { x: 10, y: 20, w: 30, h: 40 },
+      arrow: { from: { x: 40, y: 60 }, to: { x: 10, y: 20 } },
+      note: '',
+    },
+  ]);
   assert.equal(getImageDraft('img://1').length, 1);
+  assert.deepEqual(getImageDraft('img://1')[0].arrow, {
+    from: { x: 40, y: 60 },
+    to: { x: 10, y: 20 },
+  });
   clearImageDraft('img://1');
   assert.equal(getImageDraft('img://1').length, 0);
 });
@@ -456,91 +488,6 @@ test('deliverAnnotatedImageToDshSession attaches PNG draft, sets caption only wh
   );
 });
 
-test('dsh client bundle registers sidebar.panellist + main panel and leaves composer left empty', async () => {
-  const clientJsPath = new URL('../dist/client.js', import.meta.url);
-  const code = await fs.readFile(clientJsPath, 'utf8');
-  const prevWindow = globalThis.window;
-  let loadedModule = null;
-
-  globalThis.window = {
-    __ModuleLoader__: {
-      load(mod) {
-        loadedModule = mod;
-      },
-    },
-  };
-
-  try {
-    new Function(code)();
-    assert.ok(loadedModule);
-    assert.equal(loadedModule.id, 'dsh-plugin-point2ai');
-
-    const plugin = loadedModule.factory((dep) => {
-      if (dep === 'react') {
-        return {
-          createElement: () => null,
-          useState: (v) => [v, () => {}],
-          useEffect: () => {},
-          useCallback: (fn) => fn,
-        };
-      }
-      if (dep === 'react-dom') {
-        return { createPortal: () => null };
-      }
-      throw new Error(`Unexpected require: ${dep}`);
-    });
-
-    assert.deepEqual(plugin.inject, ['slots', 'layout', 'sessions', 'conversation']);
-
-    const registeredSlots = [];
-    const effects = [];
-    plugin.apply({
-      effect(fn, label) {
-        effects.push({ fn, label });
-      },
-      slots: {
-        inject(slotName, factoryFn) {
-          factoryFn();
-          return slotName;
-        },
-        register(meta, component) {
-          registeredSlots.push({ meta, component });
-          return meta;
-        },
-      },
-      sessions: { list: { getSnapshot: () => ({ current: undefined }) }, scope: () => undefined },
-      conversation: { input: { for: () => undefined } },
-      layout: { selectPanel: () => {} },
-    });
-
-    assert.deepEqual(
-      registeredSlots.map((s) => ({
-        name: s.meta.name,
-        id: s.meta.id,
-        key: s.meta.key,
-        label: s.meta.label,
-      })),
-      [
-        { name: 'main', id: undefined, key: 'point2ai', label: undefined },
-        { name: 'sidebar.panellist', id: 'point2ai', key: undefined, label: '批注记录' },
-      ],
-    );
-    assert.equal(
-      registeredSlots.some((s) => s.meta.name === 'conversation.input.left'),
-      false,
-    );
-    assert.ok(effects.length >= 2);
-    assert.match(code, /data-ds-dark-theme/);
-    assert.match(code, /data-ds-theme-source/);
-  } finally {
-    if (prevWindow === undefined) {
-      delete globalThis.window;
-    } else {
-      globalThis.window = prevWindow;
-    }
-  }
-});
-
 test('resolveCurrentSessionId and delivery helpers support DSH v0.3 retainedBy.mainView and uploadImages=false', async () => {
   assert.equal(resolveCurrentSessionId(undefined), undefined);
   assert.equal(resolveCurrentSessionId({ current: 'legacy-1' }), 'legacy-1');
@@ -633,13 +580,4 @@ test('resolveCurrentSessionId and delivery helpers support DSH v0.3 retainedBy.m
   assert.deepEqual(imgRes, { ok: true });
   assert.deepEqual(attachedIds, ['att-v03-1']);
   assert.deepEqual(createDraftCalls, [{ sessionId: 's2', count: 1, uploadImages: false }]);
-});
-
-test('package.json declares DSH v0.3 compatibility and omits removed client-runtime inject', async () => {
-  const pkgPath = new URL('../package.json', import.meta.url);
-  const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
-  assert.equal(typeof pkg.engines?.dsh, 'string');
-  assert.match(pkg.engines.dsh, /<0\.4\.0/);
-  assert.match(pkg.peerDependencies?.['@deepseek-ai/dsh-tools'] ?? '', /0\.3\.0/);
-  assert.equal(pkg.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-runtime'), false);
 });

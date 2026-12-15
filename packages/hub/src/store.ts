@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   buildBatchSummary,
+  computeContextualCropRect,
   createBatchId,
   formatBatchMarkdown,
   sanitizeString,
@@ -24,7 +25,12 @@ import {
   type WebContext,
 } from '@point2ai/protocol';
 import { resolveHubConfig } from './config.js';
-import { cropCleanImage, getBufferDimensions, getImageDimensions } from './cropper.js';
+import {
+  cropCleanImage,
+  getBufferDimensions,
+  getImageDimensions,
+  renderIndexImage,
+} from './cropper.js';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const DATA_URL_BASE64_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/i;
@@ -300,23 +306,26 @@ export class BatchStore {
     const originalPath = path.join(assetDir, 'original.png');
     await atomicWriteFile(originalPath, originalBuf);
 
+    const detectedDims = getBufferDimensions(originalBuf);
+    const imageDims = detectedDims ?? {
+      width: req.context.width,
+      height: req.context.height,
+    };
+
     const cropsDir = path.join(assetDir, 'crops');
     const items: ImageAnnotationItem[] = [];
 
     for (let i = 0; i < req.items.length; i += 1) {
       const input = req.items[i]!;
       const index = i + 1;
-      let target: ImageTarget = { ...input.target };
-
-      if (target.shape === 'box') {
-        const cropPath = path.join(cropsDir, `item-${index}.png`);
-        await cropCleanImage({
-          sourcePath: originalPath,
-          destPath: cropPath,
-          rect: target.px,
-        });
-        target = { ...target, cropPath };
-      }
+      const cropRect = computeContextualCropRect(input.target, imageDims);
+      const cropPath = path.join(cropsDir, `item-${index}.png`);
+      await cropCleanImage({
+        sourcePath: originalPath,
+        destPath: cropPath,
+        rect: cropRect,
+      });
+      const target: ImageTarget = { ...input.target, cropPath };
 
       items.push({
         id: `item_${index}`,
@@ -327,9 +336,22 @@ export class BatchStore {
       });
     }
 
+    const indexPath = path.join(assetDir, 'index.png');
+    await renderIndexImage({
+      sourcePath: originalPath,
+      destPath: indexPath,
+      items: items.map((it) => ({
+        index: it.index,
+        shape: it.target.shape,
+        px: it.target.px,
+        arrow: it.target.arrow,
+      })),
+    });
+
     const context: ImageContext = {
       ...req.context,
       originalImagePath: originalPath,
+      indexImagePath: indexPath,
     };
 
     return {

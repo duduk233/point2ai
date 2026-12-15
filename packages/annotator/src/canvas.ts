@@ -1,18 +1,25 @@
 import {
+  arrowFromDrag,
   clampPointToImage,
   computePopoverPosition,
+  describeDisplacement,
   fitImageToViewport,
   formatBatchMarkdown,
   imageToScreen,
   isMacPlatform,
+  moveArrow,
+  moveArrowEndpoint,
   movePoint,
   moveRect,
   normalizeRect,
+  rectFromArrow,
   rectFromDrag,
   resizeRect,
   screenToImage,
   toDraftBatch,
   zoomAroundPoint,
+  type ArrowPx,
+  type ImageShape,
   type ImageSourceKind,
   type Point2D,
   type RectPx,
@@ -35,8 +42,9 @@ export {
 
 export interface ImageAnnotationDraft {
   id: string;
-  shape: 'box' | 'point';
+  shape: ImageShape;
   px: RectPx;
+  arrow?: ArrowPx;
   note: string;
 }
 
@@ -66,7 +74,7 @@ export interface ImageAnnotatorOptions {
   alt: string;
   source?: ImageSourceKind;
   originalPngBase64?: string;
-  initialTool?: 'box' | 'point';
+  initialTool?: ImageShape;
   initialItems?: readonly ImageAnnotationDraft[];
   naturalSizeHint?: { width: number; height: number };
   enableDeliveryModeSwitch?: boolean;
@@ -92,11 +100,16 @@ type ActiveDrag =
   | { kind: 'none' }
   | { kind: 'pan'; startClient: Point2D; startPanX: number; startPanY: number }
   | { kind: 'draw-box'; startImg: Point2D; currentImg: Point2D }
+  | { kind: 'draw-arrow'; startImg: Point2D; currentImg: Point2D }
   | { kind: 'move-box'; id: string; startClient: Point2D; startImg: Point2D; initialRect: RectPx; moved: boolean }
   | { kind: 'move-point'; id: string; startClient: Point2D; startImg: Point2D; initialRect: RectPx; moved: boolean }
-  | { kind: 'resize-box'; id: string; handle: ResizeHandle; startImg: Point2D; initialRect: RectPx };
+  | { kind: 'move-arrow'; id: string; startClient: Point2D; startImg: Point2D; initialArrow: ArrowPx; moved: boolean }
+  | { kind: 'resize-box'; id: string; handle: ResizeHandle; startImg: Point2D; initialRect: RectPx }
+  | { kind: 'resize-arrow'; id: string; endpoint: 'from' | 'to'; initialArrow: ArrowPx };
 
 const MIN_BOX_SIZE = 4;
+const MIN_ARROW_LENGTH = 8;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
 const MAX_UNDO = 30;
@@ -111,7 +124,32 @@ function createItemId(): string {
   return `lb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function formatCoords(shape: 'box' | 'point', px: RectPx): string {
+function cloneArrow(arrow?: ArrowPx): ArrowPx | undefined {
+  if (!arrow) return undefined;
+  return {
+    from: { x: arrow.from.x, y: arrow.from.y },
+    to: { x: arrow.to.x, y: arrow.to.y },
+  };
+}
+
+function resolveArrow(px: RectPx, arrow?: ArrowPx): ArrowPx {
+  return (
+    arrow ?? {
+      from: { x: px.x, y: px.y },
+      to: { x: px.x + px.w, y: px.y + px.h },
+    }
+  );
+}
+
+function formatCoords(shape: ImageShape, px: RectPx, arrow?: ArrowPx): string {
+  if (shape === 'arrow') {
+    const a = resolveArrow(px, arrow);
+    const dx = Math.round(a.to.x - a.from.x);
+    const dy = Math.round(a.to.y - a.from.y);
+    const sx = dx > 0 ? `+${dx}` : String(dx);
+    const sy = dy > 0 ? `+${dy}` : String(dy);
+    return `(${a.from.x},${a.from.y})→(${a.to.x},${a.to.y}) Δ(${sx},${sy})`;
+  }
   return shape === 'point' ? `px(${px.x}, ${px.y})` : `px(${px.x}, ${px.y}, ${px.w}, ${px.h})`;
 }
 
@@ -158,7 +196,7 @@ export function buildLiveImagePreviewMarkdown(
   },
   items: readonly ImageAnnotationDraft[],
 ): string {
-  const validItems = items.filter((it) => it.note.trim().length > 0);
+  const validItems = items.filter((it) => it.shape === 'arrow' || it.note.trim().length > 0);
   if (validItems.length === 0) {
     return '';
   }
@@ -252,6 +290,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   private readonly deliveryTextBtn?: HTMLButtonElement;
   private readonly actionButtons: Array<{ action: ImageAnnotatorAction; btn: HTMLButtonElement }> = [];
   private readonly boxBtn: HTMLButtonElement;
+  private readonly arrowBtn: HTMLButtonElement;
   private readonly pointBtn: HTMLButtonElement;
   private readonly hintsEl: HTMLDivElement;
   private readonly snackbar: HTMLDivElement;
@@ -264,7 +303,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   private naturalWidth: number;
   private naturalHeight: number;
   private transform: ViewportTransform = { panX: 0, panY: 0, scale: 1 };
-  private tool: 'box' | 'point';
+  private tool: ImageShape;
   private deliveryMode: ImageDeliveryMode;
   private items: LocalItem[] = [];
   private undoStack: LocalItem[][] = [];
@@ -287,13 +326,17 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.deliveryMode = options.initialDeliveryMode ?? 'structured-text';
 
     if (options.initialItems && options.initialItems.length > 0) {
-      this.items = options.initialItems.map((it) => ({
-        id: it.id || createItemId(),
-        shape: it.shape,
-        px: { ...it.px },
-        note: it.note,
-        isNewDraft: false,
-      }));
+      this.items = options.initialItems.map((it) => {
+        const arrow = cloneArrow(it.arrow);
+        return {
+          id: it.id || createItemId(),
+          shape: it.shape,
+          px: arrow && it.shape === 'arrow' ? rectFromArrow(arrow) : { ...it.px },
+          ...(arrow ? { arrow } : {}),
+          note: it.note,
+          isNewDraft: false,
+        };
+      });
     }
 
     this.root = document.createElement('div');
@@ -356,13 +399,20 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.boxBtn.title = '框选区域 (B)';
     this.boxBtn.addEventListener('click', () => this.setTool('box'));
 
+    this.arrowBtn = document.createElement('button');
+    this.arrowBtn.type = 'button';
+    this.arrowBtn.className = `p2a-lb-seg-btn${this.tool === 'arrow' ? ' is-active' : ''}`;
+    this.arrowBtn.textContent = '箭头';
+    this.arrowBtn.title = '拖拽画箭头调整元素位置 (A)';
+    this.arrowBtn.addEventListener('click', () => this.setTool('arrow'));
+
     this.pointBtn = document.createElement('button');
     this.pointBtn.type = 'button';
     this.pointBtn.className = `p2a-lb-seg-btn${this.tool === 'point' ? ' is-active' : ''}`;
     this.pointBtn.textContent = '点选';
     this.pointBtn.title = '点选坐标 (P)';
     this.pointBtn.addEventListener('click', () => this.setTool('point'));
-    seg.append(this.boxBtn, this.pointBtn);
+    seg.append(this.boxBtn, this.arrowBtn, this.pointBtn);
 
     const zoomOut = document.createElement('button');
     zoomOut.type = 'button';
@@ -562,7 +612,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     this.hintsEl = document.createElement('div');
     this.hintsEl.className = 'p2a-lb-hints';
-    this.hintsEl.textContent = '直接在图片上拖拽框选区域 · 点击已有标注可重新编辑 · Space+拖拽平移';
+    this.hintsEl.textContent = '拖拽框选 (B) · 拖箭头移位置 (A) · 点选 (P) · Space+拖拽平移';
 
     this.snackbar = document.createElement('div');
     this.snackbar.className = 'p2a-lb-snackbar';
@@ -670,12 +720,16 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   }
 
   getItems(): ImageAnnotationDraft[] {
-    return this.items.map((it) => ({
-      id: it.id,
-      shape: it.shape,
-      px: { ...it.px },
-      note: it.note,
-    }));
+    return this.items.map((it) => {
+      const arrow = cloneArrow(it.arrow);
+      return {
+        id: it.id,
+        shape: it.shape,
+        px: { ...it.px },
+        ...(arrow ? { arrow } : {}),
+        note: it.note,
+      };
+    });
   }
 
   private readonly onKeyDownCapture = (e: KeyboardEvent): void => {
@@ -735,6 +789,10 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
           this.setTool('box');
           return;
         }
+        if (e.key.toLowerCase() === 'a') {
+          this.setTool('arrow');
+          return;
+        }
         if (e.key.toLowerCase() === 'p') {
           this.setTool('point');
           return;
@@ -781,8 +839,17 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         this.suppressNextClick = false;
         return;
       }
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      if (!target || target.closest('.p2a-lb-handle')) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || target.closest('.p2a-lb-handle, .p2a-lb-arrow-handle')) return;
+      const arrowHit = target.closest<Element>('[data-arrow-id]');
+      if (arrowHit) {
+        const arrowId = arrowHit.getAttribute('data-arrow-id');
+        if (arrowId) {
+          e.stopPropagation();
+          this.openPopover(arrowId);
+          return;
+        }
+      }
       const el = target.closest<HTMLElement>('.p2a-lb-box, .p2a-lb-point');
       if (el?.dataset.id) {
         e.stopPropagation();
@@ -831,13 +898,17 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   private emitDraftChange(): void {
     if (!this.options.onDraftChange) return;
     const confirmed = this.items
-      .filter((it) => it.note.trim().length > 0)
-      .map((it) => ({
-        id: it.id,
-        shape: it.shape,
-        px: { ...it.px },
-        note: it.note.trim(),
-      }));
+      .filter((it) => it.note.trim().length > 0 || (it.shape === 'arrow' && !it.isNewDraft))
+      .map((it) => {
+        const arrow = cloneArrow(it.arrow);
+        return {
+          id: it.id,
+          shape: it.shape,
+          px: { ...it.px },
+          ...(arrow ? { arrow } : {}),
+          note: it.note.trim(),
+        };
+      });
     this.options.onDraftChange(confirmed);
   }
 
@@ -847,9 +918,10 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.deliveryTextBtn?.classList.toggle('is-active', mode === 'structured-text');
   }
 
-  private setTool(tool: 'box' | 'point'): void {
+  private setTool(tool: ImageShape): void {
     this.tool = tool;
     this.boxBtn.classList.toggle('is-active', tool === 'box');
+    this.arrowBtn.classList.toggle('is-active', tool === 'arrow');
     this.pointBtn.classList.toggle('is-active', tool === 'point');
     this.viewport.dataset.tool = tool;
   }
@@ -897,7 +969,16 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
   }
 
   private pushUndo(): void {
-    this.undoStack.push(this.items.map((it) => ({ ...it, px: { ...it.px } })));
+    this.undoStack.push(
+      this.items.map((it) => {
+        const arrow = cloneArrow(it.arrow);
+        return {
+          ...it,
+          px: { ...it.px },
+          ...(arrow ? { arrow } : {}),
+        };
+      }),
+    );
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
     this.btnUndo.disabled = this.undoStack.length === 0;
   }
@@ -958,11 +1039,13 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         this.popoverOpenForId === item.id
           ? this.popoverTextarea.value.trim() || item.note.trim()
           : item.note.trim();
-      if (note) {
+      if (note || item.shape === 'arrow') {
+        const arrow = cloneArrow(item.arrow);
         result.push({
           id: item.id,
           shape: item.shape,
-          px: item.px,
+          px: { ...item.px },
+          ...(arrow ? { arrow } : {}),
           note,
         });
       }
@@ -1037,7 +1120,14 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       badge.textContent = `#${idx + 1}`;
       const note = document.createElement('span');
       note.className = 'p2a-lb-drop-note';
-      note.textContent = item.note.trim() || '(点击补充说明)';
+      if (item.note.trim()) {
+        note.textContent = item.note.trim();
+      } else if (item.shape === 'arrow') {
+        const a = resolveArrow(item.px, item.arrow);
+        note.textContent = `移位（${describeDisplacement(a.from, a.to)}）`;
+      } else {
+        note.textContent = '(点击补充说明)';
+      }
       infoBtn.append(badge, note);
 
       const delBtn = document.createElement('button');
@@ -1069,7 +1159,11 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.popoverOpenForId = id;
     this.editingOriginalNote = item.note;
     this.popoverIndex.textContent = `#${idx + 1}`;
-    this.popoverCoords.textContent = formatCoords(item.shape, item.px);
+    this.popoverCoords.textContent = formatCoords(item.shape, item.px, item.arrow);
+    this.popoverTextarea.placeholder =
+      item.shape === 'arrow'
+        ? '可选输入对齐或布局说明（直接按 Enter 即可按箭头调整位置）…'
+        : '输入需要修改的样式、布局或文案指令…';
     this.popoverTextarea.value = item.note;
     this.popover.hidden = false;
     this.renderOverlay();
@@ -1085,7 +1179,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     const item = this.items.find((it) => it.id === this.popoverOpenForId);
     if (!item) return;
     const text = this.popoverTextarea.value.trim();
-    if (!text) {
+    if (!text && item.shape !== 'arrow') {
       this.popoverTextarea.focus();
       this.showSnackbar('请填写修改说明后再确认，或点击「删除」移除选区');
       return;
@@ -1120,7 +1214,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     const text = this.popoverTextarea.value.trim();
     this.popoverOpenForId = null;
     this.popover.hidden = true;
-    if (text) {
+    if (text || item.shape === 'arrow') {
       item.note = text;
       item.isNewDraft = false;
       this.emitDraftChange();
@@ -1139,15 +1233,21 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     const tl = imageToScreen({ x: item.px.x, y: item.px.y }, this.transform);
     const vpRect = this.viewport.getBoundingClientRect();
-    const anchor =
-      item.shape === 'box'
-        ? {
-            left: tl.x,
-            top: tl.y,
-            width: Math.max(20, item.px.w * this.transform.scale),
-            height: Math.max(20, item.px.h * this.transform.scale),
-          }
-        : { left: tl.x - 14, top: tl.y - 14, width: 28, height: 28 };
+    let anchor: { left: number; top: number; width: number; height: number };
+    if (item.shape === 'box') {
+      anchor = {
+        left: tl.x,
+        top: tl.y,
+        width: Math.max(20, item.px.w * this.transform.scale),
+        height: Math.max(20, item.px.h * this.transform.scale),
+      };
+    } else if (item.shape === 'arrow') {
+      const a = resolveArrow(item.px, item.arrow);
+      const sTo = imageToScreen(a.to, this.transform);
+      anchor = { left: sTo.x - 16, top: sTo.y - 16, width: 32, height: 32 };
+    } else {
+      anchor = { left: tl.x - 14, top: tl.y - 14, width: 28, height: 28 };
+    }
 
     const pos = computePopoverPosition({
       anchorRect: anchor,
@@ -1203,9 +1303,11 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       const badge = document.createElement('span');
       badge.className = 'p2a-lb-pop-idx';
       badge.textContent = `#${idx + 1}`;
+      const shapeLabel =
+        it.shape === 'box' ? '框选' : it.shape === 'arrow' ? '箭头移位' : '点选';
       const coords = document.createElement('span');
       coords.className = 'p2a-lb-pop-coords';
-      coords.textContent = `${it.shape === 'box' ? '框选' : '点选'} · ${formatCoords(it.shape, it.px)}`;
+      coords.textContent = `${shapeLabel} · ${formatCoords(it.shape, it.px, it.arrow)}`;
       const editHint = document.createElement('span');
       editHint.className = 'p2a-lb-preview-edit';
       editHint.textContent = '点击修改';
@@ -1213,7 +1315,14 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
       const note = document.createElement('div');
       note.className = 'p2a-lb-preview-note';
-      note.textContent = it.note;
+      if (it.note) {
+        note.textContent = it.note;
+      } else if (it.shape === 'arrow') {
+        const a = resolveArrow(it.px, it.arrow);
+        note.textContent = `将起点元素移动至终点（${describeDisplacement(a.from, a.to)}）`;
+      } else {
+        note.textContent = '';
+      }
 
       row.append(head, note);
       return row;
@@ -1271,12 +1380,37 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     }
     if (e.button !== 0) return;
 
+    const targetEl = e.target instanceof Element ? e.target : null;
     const target = e.target instanceof HTMLElement ? e.target : null;
     this.commitOrDiscardOpenPopover();
 
+    const arrowHandleEl = target?.closest<HTMLElement>('.p2a-lb-arrow-handle');
     const handleEl = target?.closest<HTMLElement>('.p2a-lb-handle');
     const vpPt = this.clientToViewport(e.clientX, e.clientY);
     const imgPt = screenToImage(vpPt, this.transform);
+
+    if (
+      arrowHandleEl?.dataset.id &&
+      (arrowHandleEl.dataset.arrowEnd === 'from' || arrowHandleEl.dataset.arrowEnd === 'to')
+    ) {
+      const item = this.items.find((it) => it.id === arrowHandleEl.dataset.id);
+      if (item && item.shape === 'arrow') {
+        e.preventDefault();
+        this.pushUndo();
+        this.selectedId = item.id;
+        this.activeDrag = {
+          kind: 'resize-arrow',
+          id: item.id,
+          endpoint: arrowHandleEl.dataset.arrowEnd,
+          initialArrow: resolveArrow(item.px, item.arrow),
+        };
+        try {
+          this.viewport.setPointerCapture(e.pointerId);
+        } catch {}
+        this.renderOverlay();
+        return;
+      }
+    }
 
     if (handleEl?.dataset.id && handleEl.dataset.handle) {
       const item = this.items.find((it) => it.id === handleEl.dataset.id);
@@ -1294,6 +1428,28 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
           this.viewport.setPointerCapture(e.pointerId);
         } catch {}
         this.renderOverlay();
+        return;
+      }
+    }
+
+    const arrowHitEl = targetEl?.closest<Element>('[data-arrow-id]');
+    if (arrowHitEl) {
+      const arrowId = arrowHitEl.getAttribute('data-arrow-id');
+      const item = arrowId ? this.items.find((it) => it.id === arrowId) : undefined;
+      if (item && item.shape === 'arrow') {
+        e.preventDefault();
+        this.selectedId = item.id;
+        this.activeDrag = {
+          kind: 'move-arrow',
+          id: item.id,
+          startClient: { x: e.clientX, y: e.clientY },
+          startImg: imgPt,
+          initialArrow: resolveArrow(item.px, item.arrow),
+          moved: false,
+        };
+        try {
+          this.viewport.setPointerCapture(e.pointerId);
+        } catch {}
         return;
       }
     }
@@ -1359,7 +1515,10 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     }
 
     e.preventDefault();
-    this.activeDrag = { kind: 'draw-box', startImg: imgPt, currentImg: imgPt };
+    this.activeDrag =
+      this.tool === 'arrow'
+        ? { kind: 'draw-arrow', startImg: imgPt, currentImg: imgPt }
+        : { kind: 'draw-box', startImg: imgPt, currentImg: imgPt };
     try {
       this.viewport.setPointerCapture(e.pointerId);
     } catch {}
@@ -1381,7 +1540,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     const imgPt = screenToImage(this.clientToViewport(e.clientX, e.clientY), this.transform);
 
-    if (drag.kind === 'draw-box') {
+    if (drag.kind === 'draw-box' || drag.kind === 'draw-arrow') {
       drag.currentImg = imgPt;
       this.renderOverlay();
       return;
@@ -1389,6 +1548,38 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     const item = this.items.find((it) => it.id === drag.id);
     if (!item) return;
+
+    if (drag.kind === 'move-arrow') {
+      if (!drag.moved && Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
+        drag.moved = true;
+        this.pushUndo();
+      }
+      if (!drag.moved) return;
+      const movedArrow = moveArrow(
+        drag.initialArrow,
+        imgPt.x - drag.startImg.x,
+        imgPt.y - drag.startImg.y,
+        this.bounds(),
+      );
+      item.arrow = movedArrow;
+      item.px = rectFromArrow(movedArrow);
+      this.renderOverlay();
+      return;
+    }
+
+    if (drag.kind === 'resize-arrow') {
+      const nextArrow = moveArrowEndpoint(
+        drag.initialArrow,
+        drag.endpoint,
+        imgPt,
+        this.bounds(),
+        4,
+      );
+      item.arrow = nextArrow;
+      item.px = rectFromArrow(nextArrow);
+      this.renderOverlay();
+      return;
+    }
 
     if (drag.kind === 'move-box') {
       if (!drag.moved && Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y) >= 3) {
@@ -1455,7 +1646,30 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       return;
     }
 
-    if (drag.kind === 'move-box' || drag.kind === 'move-point') {
+    if (drag.kind === 'draw-arrow') {
+      const endImg = screenToImage(this.clientToViewport(e.clientX, e.clientY), this.transform);
+      const arrow = arrowFromDrag(drag.startImg, endImg, this.bounds(), MIN_ARROW_LENGTH);
+      if (arrow) {
+        this.pushUndo();
+        const item: LocalItem = {
+          id: createItemId(),
+          shape: 'arrow',
+          px: rectFromArrow(arrow),
+          arrow,
+          note: '',
+          isNewDraft: true,
+        };
+        this.items.push(item);
+        this.updateActionsState();
+        this.openPopover(item.id);
+      } else {
+        this.selectedId = null;
+        this.renderOverlay();
+      }
+      return;
+    }
+
+    if (drag.kind === 'move-box' || drag.kind === 'move-point' || drag.kind === 'move-arrow') {
       this.suppressNextClick = true;
       window.setTimeout(() => {
         this.suppressNextClick = false;
@@ -1469,8 +1683,9 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       return;
     }
 
-    if (drag.kind === 'resize-box') {
+    if (drag.kind === 'resize-box' || drag.kind === 'resize-arrow') {
       this.emitDraftChange();
+      this.renderOverlay();
     }
   };
 
@@ -1519,6 +1734,71 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
           }
         }
         frag.appendChild(box);
+      } else if (item.shape === 'arrow') {
+        const arrow = resolveArrow(item.px, item.arrow);
+        const sFrom = imageToScreen(arrow.from, this.transform);
+        const sTo = imageToScreen(arrow.to, this.transform);
+        const pad = 24;
+        const minX = Math.min(sFrom.x, sTo.x) - pad;
+        const minY = Math.min(sFrom.y, sTo.y) - pad;
+        const width = Math.max(1, Math.abs(sTo.x - sFrom.x) + pad * 2);
+        const height = Math.max(1, Math.abs(sTo.y - sFrom.y) + pad * 2);
+
+        const wrap = document.createElement('div');
+        wrap.className = `p2a-lb-arrow${isSelected ? ' is-selected' : ''}`;
+        wrap.style.left = `${minX}px`;
+        wrap.style.top = `${minY}px`;
+        wrap.style.width = `${width}px`;
+        wrap.style.height = `${height}px`;
+
+        const fx = sFrom.x - minX;
+        const fy = sFrom.y - minY;
+        const tx = sTo.x - minX;
+        const ty = sTo.y - minY;
+        const svg = this.createArrowSvg(fx, fy, tx, ty, width, height, { id: item.id });
+        wrap.appendChild(svg);
+
+        const midX = fx * 0.6 + tx * 0.4;
+        const midY = fy * 0.6 + ty * 0.4;
+        const badge = document.createElement('span');
+        badge.className = 'p2a-lb-arrow-badge';
+        badge.setAttribute('data-arrow-id', item.id);
+        badge.style.left = `${midX}px`;
+        badge.style.top = `${midY}px`;
+        badge.textContent = `#${displayIdx}`;
+        wrap.appendChild(badge);
+
+        if (showHoverNote) {
+          const tip = document.createElement('span');
+          tip.className = 'p2a-lb-hover-note';
+          tip.style.left = `${midX}px`;
+          tip.style.top = `${Math.max(0, midY - 32)}px`;
+          tip.textContent = item.note.trim();
+          wrap.appendChild(tip);
+        }
+
+        if (isSelected) {
+          const pill = document.createElement('span');
+          pill.className = 'p2a-lb-coords';
+          pill.style.left = `${Math.min(fx, tx)}px`;
+          pill.style.bottom = 'auto';
+          pill.style.top = `${Math.max(fy, ty) + 12}px`;
+          pill.textContent = formatCoords('arrow', item.px, arrow);
+          wrap.appendChild(pill);
+
+          for (const endName of ['from', 'to'] as const) {
+            const h = document.createElement('span');
+            h.className = 'p2a-lb-arrow-handle';
+            h.dataset.id = item.id;
+            h.dataset.arrowEnd = endName;
+            h.title = endName === 'from' ? '拖拽调整箭头起点' : '拖拽调整箭头终点';
+            h.style.left = `${endName === 'from' ? fx : tx}px`;
+            h.style.top = `${endName === 'from' ? fy : ty}px`;
+            wrap.appendChild(h);
+          }
+        }
+
+        frag.appendChild(wrap);
       } else {
         const pt = document.createElement('div');
         pt.className = `p2a-lb-point${isSelected ? ' is-selected' : ''}`;
@@ -1567,7 +1847,104 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       }
     }
 
+    if (this.activeDrag.kind === 'draw-arrow') {
+      const sFrom = imageToScreen(this.activeDrag.startImg, this.transform);
+      const sTo = imageToScreen(this.activeDrag.currentImg, this.transform);
+      if (Math.hypot(sTo.x - sFrom.x, sTo.y - sFrom.y) >= 3) {
+        const draftSvg = this.createArrowSvg(sFrom.x, sFrom.y, sTo.x, sTo.y, 1, 1, {
+          dashed: true,
+        });
+        draftSvg.setAttribute('class', 'p2a-lb-arrow-draft-svg');
+        draftSvg.removeAttribute('width');
+        draftSvg.removeAttribute('height');
+        frag.appendChild(draftSvg);
+      }
+    }
+
     this.overlayLayer.replaceChildren(frag);
+  }
+
+  private createArrowSvg(
+    fx: number,
+    fy: number,
+    tx: number,
+    ty: number,
+    width: number,
+    height: number,
+    opts: { id?: string; dashed?: boolean },
+  ): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'p2a-lb-arrow-svg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+
+    const vx = tx - fx;
+    const vy = ty - fy;
+    const len = Math.max(1, Math.hypot(vx, vy));
+    const ux = vx / len;
+    const uy = vy / len;
+    const nx = -uy;
+    const ny = ux;
+    const headLen = Math.min(len * 0.55, 15);
+    const headHalfW = 7.5;
+    const bx = tx - ux * headLen;
+    const by = ty - uy * headLen;
+
+    if (opts.id) {
+      const hitLine = document.createElementNS(SVG_NS, 'line');
+      hitLine.setAttribute('class', 'p2a-lb-arrow-hit');
+      hitLine.setAttribute('data-arrow-id', opts.id);
+      hitLine.setAttribute('x1', String(fx));
+      hitLine.setAttribute('y1', String(fy));
+      hitLine.setAttribute('x2', String(tx));
+      hitLine.setAttribute('y2', String(ty));
+      hitLine.setAttribute('stroke', 'transparent');
+      hitLine.setAttribute('stroke-width', '18');
+      hitLine.setAttribute('stroke-linecap', 'round');
+      svg.appendChild(hitLine);
+    }
+
+    const haloLine = document.createElementNS(SVG_NS, 'line');
+    haloLine.setAttribute('x1', String(fx));
+    haloLine.setAttribute('y1', String(fy));
+    haloLine.setAttribute('x2', String(bx));
+    haloLine.setAttribute('y2', String(by));
+    haloLine.setAttribute('stroke', 'var(--p2a-surface)');
+    haloLine.setAttribute('stroke-width', '6');
+    haloLine.setAttribute('stroke-linecap', 'round');
+    if (opts.dashed) haloLine.setAttribute('stroke-dasharray', '6 4');
+    svg.appendChild(haloLine);
+
+    const shaft = document.createElementNS(SVG_NS, 'line');
+    shaft.setAttribute('x1', String(fx));
+    shaft.setAttribute('y1', String(fy));
+    shaft.setAttribute('x2', String(bx));
+    shaft.setAttribute('y2', String(by));
+    shaft.setAttribute('stroke', 'var(--p2a-primary)');
+    shaft.setAttribute('stroke-width', '3');
+    shaft.setAttribute('stroke-linecap', 'round');
+    if (opts.dashed) shaft.setAttribute('stroke-dasharray', '6 4');
+    svg.appendChild(shaft);
+
+    const originDot = document.createElementNS(SVG_NS, 'circle');
+    originDot.setAttribute('cx', String(fx));
+    originDot.setAttribute('cy', String(fy));
+    originDot.setAttribute('r', '4.5');
+    originDot.setAttribute('fill', 'var(--p2a-primary)');
+    originDot.setAttribute('stroke', 'var(--p2a-surface)');
+    originDot.setAttribute('stroke-width', '1.8');
+    svg.appendChild(originDot);
+
+    const points = `${tx},${ty} ${bx + nx * headHalfW},${by + ny * headHalfW} ${bx - nx * headHalfW},${by - ny * headHalfW}`;
+    const head = document.createElementNS(SVG_NS, 'polygon');
+    head.setAttribute('points', points);
+    head.setAttribute('fill', 'var(--p2a-primary)');
+    head.setAttribute('stroke', 'var(--p2a-surface)');
+    head.setAttribute('stroke-width', '1.6');
+    head.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(head);
+
+    return svg;
   }
 
   showSnackbar(message: string): void {
@@ -1592,7 +1969,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     if (this.popoverOpenForId) {
       const openItem = this.items.find((it) => it.id === this.popoverOpenForId);
       const draft = this.popoverTextarea.value.trim();
-      if (openItem && draft) {
+      if (openItem && (draft || openItem.shape === 'arrow')) {
         openItem.note = draft;
         openItem.isNewDraft = false;
         this.popoverOpenForId = null;
@@ -1601,11 +1978,11 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     }
 
     if (this.items.length === 0) {
-      this.showSnackbar('请先在图片上框选或点选至少一处批注');
+      this.showSnackbar('请先在图片上框选、画箭头或点选至少一处批注');
       return;
     }
 
-    const emptyIdx = this.items.findIndex((it) => !it.note.trim());
+    const emptyIdx = this.items.findIndex((it) => it.shape !== 'arrow' && !it.note.trim());
     if (emptyIdx !== -1) {
       this.openPopover(this.items[emptyIdx]!.id);
       this.showSnackbar(`请先填写 #${emptyIdx + 1} 的批注内容`);
@@ -1629,15 +2006,20 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
           height: clean.height,
           dpr: window.devicePixelRatio || 1,
         },
-        items: this.items.map((item) => ({
-          note: item.note.trim(),
-          target: {
-            kind: 'image',
-            shape: item.shape,
-            px: item.px,
-            norm: normalizeRect(item.px, clean.width, clean.height),
-          },
-        })),
+        items: this.items.map((item) => {
+          const arrow = item.shape === 'arrow' ? resolveArrow(item.px, item.arrow) : undefined;
+          const px = arrow ? rectFromArrow(arrow) : item.px;
+          return {
+            note: item.note.trim(),
+            target: {
+              kind: 'image' as const,
+              shape: item.shape,
+              px,
+              norm: normalizeRect(px, clean.width, clean.height),
+              ...(arrow ? { arrow } : {}),
+            },
+          };
+        }),
         originalImageBase64: clean.base64,
       };
       const markdownPreview = buildLiveImagePreviewMarkdown(

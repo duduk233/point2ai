@@ -1,11 +1,16 @@
+import { clampPointToImage, describeDisplacement, rectFromArrow } from './geometry.js';
 import type {
   AnnotationBatch,
+  ArrowPx,
   BatchSummary,
+  ImageShape,
+  PointPx,
   RectNorm,
   RectPx,
   SourceLocation,
   SubmitBatchRequest,
   WebElementReference,
+  WebMoveIntent,
 } from './types.js';
 
 export interface ValidationSuccess {
@@ -58,6 +63,31 @@ export function normalizeRect(rect: RectPx, width: number, height: number): Rect
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFinitePoint(value: unknown): value is PointPx {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.x === 'number' &&
+    typeof value.y === 'number' &&
+    Number.isFinite(value.x) &&
+    Number.isFinite(value.y)
+  );
+}
+
+function sanitizeWebMoveIntent(raw: unknown): WebMoveIntent | undefined {
+  if (!isRecord(raw) || !isFinitePoint(raw.from) || !isFinitePoint(raw.to)) {
+    return undefined;
+  }
+  const dest =
+    typeof raw.destinationSelector === 'string'
+      ? sanitizeString(raw.destinationSelector, 512)
+      : '';
+  return {
+    from: { x: Math.round(raw.from.x), y: Math.round(raw.from.y) },
+    to: { x: Math.round(raw.to.x), y: Math.round(raw.to.y) },
+    ...(dest ? { destinationSelector: dest } : {}),
+  };
 }
 
 function isFiniteRect(value: unknown, allowZeroSize: boolean): value is RectPx {
@@ -231,6 +261,8 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
         }
       }
 
+      const move = sanitizeWebMoveIntent(target.move);
+
       validatedItems.push({
         note,
         target: {
@@ -238,6 +270,7 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
           ...refResult.data,
           ...(selectionRect ? { selectionRect } : {}),
           ...(references ? { references } : {}),
+          ...(move ? { move } : {}),
         },
       });
     }
@@ -296,27 +329,43 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (!isRecord(item)) return { ok: false, error: `items[${i}] must be an object` };
-    const note = sanitizeString(item.note, 4000);
-    if (!note) return { ok: false, error: `items[${i}].note is required` };
-
     const target = item.target;
     if (!isRecord(target) || target.kind !== 'image') {
       return { ok: false, error: `items[${i}].target must have kind="image"` };
     }
-    const shape: 'box' | 'point' = target.shape === 'point' ? 'point' : 'box';
-    if (!isFiniteRect(target.px, shape === 'point')) {
-      return { ok: false, error: `items[${i}].target.px is invalid` };
+    const shape: ImageShape =
+      target.shape === 'point' ? 'point' : target.shape === 'arrow' ? 'arrow' : 'box';
+    const note = sanitizeString(item.note ?? '', 4000);
+    if (!note && shape !== 'arrow') {
+      return { ok: false, error: `items[${i}].note is required` };
     }
 
-    const px =
-      shape === 'box'
-        ? clampRect(target.px, imgW, imgH, 1)
-        : {
-            x: Math.max(0, Math.min(imgW - 1, Math.round(target.px.x))),
-            y: Math.max(0, Math.min(imgH - 1, Math.round(target.px.y))),
-            w: 0,
-            h: 0,
-          };
+    let arrow: ArrowPx | undefined;
+    let px: RectPx;
+
+    if (shape === 'arrow') {
+      if (!isRecord(target.arrow) || !isFinitePoint(target.arrow.from) || !isFinitePoint(target.arrow.to)) {
+        return { ok: false, error: `items[${i}].target.arrow is invalid` };
+      }
+      const bounds = { width: imgW, height: imgH };
+      const from = clampPointToImage(target.arrow.from, bounds);
+      const to = clampPointToImage(target.arrow.to, bounds);
+      arrow = { from, to };
+      px = rectFromArrow(arrow);
+    } else {
+      if (!isFiniteRect(target.px, shape === 'point')) {
+        return { ok: false, error: `items[${i}].target.px is invalid` };
+      }
+      px =
+        shape === 'box'
+          ? clampRect(target.px, imgW, imgH, 1)
+          : {
+              x: Math.max(0, Math.min(imgW - 1, Math.round(target.px.x))),
+              y: Math.max(0, Math.min(imgH - 1, Math.round(target.px.y))),
+              w: 0,
+              h: 0,
+            };
+    }
 
     validatedItems.push({
       note,
@@ -325,6 +374,7 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
         shape,
         px,
         norm: normalizeRect(px, imgW, imgH),
+        ...(arrow ? { arrow } : {}),
       },
     });
   }
@@ -358,6 +408,10 @@ export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
       const note = sanitizeString(item.note, 80);
       if (note) return note;
       const comp = item.target.sourceLocation?.componentName;
+      if (item.target.move) {
+        const moveDesc = describeDisplacement(item.target.move.from, item.target.move.to, 'CSS px');
+        return sanitizeString(`移位 ${comp || item.target.selector}（${moveDesc}）`, 80);
+      }
       return comp
         ? sanitizeString(`引用组件 ${comp}`, 80)
         : sanitizeString(`引用 ${item.target.selector}`, 80);
@@ -376,7 +430,17 @@ export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
     };
   }
 
-  const previewNotes = batch.items.slice(0, 3).map((item) => sanitizeString(item.note, 80));
+  const previewNotes = batch.items.slice(0, 3).map((item) => {
+    const note = sanitizeString(item.note, 80);
+    if (note) return note;
+    if (item.target.shape === 'arrow' && item.target.arrow) {
+      return sanitizeString(
+        `箭头移位（${describeDisplacement(item.target.arrow.from, item.target.arrow.to)}）`,
+        80,
+      );
+    }
+    return '位置标注';
+  });
   const ctx = batch.context;
   return {
     id: batch.id,
