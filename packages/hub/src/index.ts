@@ -3,6 +3,7 @@ export * from './clipboard.js';
 export * from './cropper.js';
 export * from './dashboard.js';
 export * from './http-utils.js';
+export * from './overlay-store.js';
 export * from './png-crop.js';
 export * from './png-index.js';
 export * from './store.js';

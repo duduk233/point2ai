@@ -15,7 +15,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["page-probe.js"],
+      "resources": ["page-probe.js", "webmcp.js"],
       "matches": ["<all_urls>"]
     }
   ],

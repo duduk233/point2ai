@@ -65,6 +65,32 @@ export const CONTENT_STYLES = `
   z-index: 2147483647;
   pointer-events: none;
   cursor: default;
+  transition: opacity 140ms ease;
+}
+
+.p2a-root.is-peeking {
+  opacity: 0.04;
+}
+
+@keyframes p2aViewportGlow {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 58%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 86%, transparent),
+      inset 0 0 26px color-mix(in srgb, var(--md-sys-color-primary) 26%, transparent);
+  }
+}
+
+.p2a-viewport-glow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  animation: p2aViewportGlow 2.8s ease-in-out infinite;
 }
 
 .p2a-hover-box {
@@ -299,8 +325,20 @@ export const CONTENT_STYLES = `
   gap: 10px;
 }
 
+@keyframes p2aPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .p2a-popover.open {
   display: flex;
+  animation: p2aPopoverIn 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .p2a-popover-header {
@@ -559,9 +597,38 @@ export const CONTENT_STYLES = `
   background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
 }
 
+.p2a-btn-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+}
+
+.p2a-btn-icon:hover:not(:disabled),
+.p2a-btn-icon.is-open {
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+}
+
+.p2a-btn-exit {
+  font-size: 12px;
+}
+
+@keyframes p2aHudDotPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-sys-color-primary) 0%, transparent);
+  }
+}
+
 .p2a-hud {
   position: fixed;
-  bottom: 20px;
+  bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
@@ -569,24 +636,43 @@ export const CONTENT_STYLES = `
   cursor: default;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px 6px 12px;
+  gap: 6px;
+  padding: 5px 8px 5px 10px;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--md-sys-color-surface-container) 94%, transparent);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container) 92%, transparent);
+  backdrop-filter: blur(18px);
   color: var(--md-sys-color-on-surface);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-3);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 42%, var(--md-sys-color-outline-variant));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.1);
   max-width: calc(100vw - 24px);
+  user-select: none;
 }
 
-.p2a-hud-brand {
+.p2a-hud.is-dragging {
+  cursor: grabbing;
+}
+
+.p2a-hud-drag {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
+  gap: 5px;
+  padding: 2px 4px 2px 2px;
+  cursor: grab;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.p2a-hud.is-dragging .p2a-hud-drag {
+  cursor: grabbing;
+}
+
+.p2a-hud-grip {
+  font-size: 11px;
+  letter-spacing: -1.5px;
+  opacity: 0.65;
+  line-height: 1;
 }
 
 .p2a-hud-dot {
@@ -595,6 +681,105 @@ export const CONTENT_STYLES = `
   border-radius: 9999px;
   background: var(--md-sys-color-primary);
   flex-shrink: 0;
+  animation: p2aHudDotPulse 2.4s ease-in-out infinite;
+}
+
+.p2a-hud-progressive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.p2a-seg-btn kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  opacity: 0.72;
+  margin-left: 2px;
+}
+
+.p2a-more-menu {
+  position: fixed;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  pointer-events: auto;
+  min-width: 224px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--md-sys-color-surface);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: p2aPopoverIn 110ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.p2a-more-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+}
+
+.p2a-more-check:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.p2a-more-check input {
+  accent-color: var(--md-sys-color-primary);
+  margin: 0;
+}
+
+.p2a-more-sep {
+  height: 1px;
+  background: var(--md-sys-color-outline-variant);
+  opacity: 0.6;
+  margin: 3px 6px;
+}
+
+.p2a-more-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.p2a-more-item:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container);
+}
+
+.p2a-more-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.p2a-more-item.is-danger {
+  color: var(--md-sys-color-error);
+}
+
+.p2a-more-item.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
+}
+
+.p2a-more-hint {
+  margin-top: 2px;
+  padding: 5px 10px 3px;
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .p2a-hud-list-btn {
@@ -661,7 +846,7 @@ export const CONTENT_STYLES = `
 
 .p2a-list-dropdown {
   position: fixed;
-  bottom: 74px;
+  bottom: 68px;
   left: 50%;
   transform: translateX(-50%);
   width: min(400px, calc(100vw - 24px));
@@ -675,6 +860,7 @@ export const CONTENT_STYLES = `
   flex-direction: column;
   overflow: hidden;
   z-index: 15;
+  animation: p2aPopoverIn 110ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .p2a-list-head {

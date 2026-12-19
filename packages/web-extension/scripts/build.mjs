@@ -159,6 +159,12 @@ async function build() {
     }),
     esbuild.build({
       ...common,
+      entryPoints: [join(srcDir, 'webmcp.ts')],
+      outfile: join(distDir, 'webmcp.js'),
+      format: 'iife',
+    }),
+    esbuild.build({
+      ...common,
       entryPoints: [join(srcDir, 'background.ts')],
       outfile: join(distDir, 'background.js'),
       format: 'esm',

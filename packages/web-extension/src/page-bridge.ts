@@ -4,6 +4,7 @@ export const CURSOR_STYLE_ID = 'point2ai-cursor-style';
 export const PICKING_ATTR = 'data-point2ai-picking';
 
 let probeInjected = false;
+let webMcpInjected = false;
 
 export function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -65,6 +66,27 @@ export function ensurePageProbeScript(): boolean {
     script.async = false;
     (document.head || document.documentElement).appendChild(script);
     probeInjected = true;
+    return true;
+  } catch {
+    // Non-fatal if CSP blocks external extension script
+    return false;
+  }
+}
+
+export function ensureWebMcpScript(): boolean {
+  if (webMcpInjected) return true;
+  if (document.querySelector('script[data-point2ai-webmcp-script="1"]')) {
+    webMcpInjected = true;
+    return true;
+  }
+
+  try {
+    const script = document.createElement('script');
+    script.src = chrome.runtime.getURL('webmcp.js');
+    script.dataset.point2aiWebmcpScript = '1';
+    script.async = false;
+    (document.head || document.documentElement).appendChild(script);
+    webMcpInjected = true;
     return true;
   } catch {
     // Non-fatal if CSP blocks external extension script

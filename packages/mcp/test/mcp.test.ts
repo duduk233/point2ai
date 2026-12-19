@@ -121,6 +121,9 @@ test('MCP stdio server completes NDJSON initialize, tools/list, and tools/call r
           'point2ai_get_batch',
           'point2ai_get_image',
           'point2ai_resolve_batch',
+          'point2ai_push_overlay',
+          'point2ai_list_overlays',
+          'point2ai_clear_overlays',
         ],
       );
 

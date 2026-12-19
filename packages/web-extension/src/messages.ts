@@ -1,4 +1,8 @@
-import type { SubmitBatchResponse, SubmitWebBatchRequest } from '@point2ai/protocol';
+import type {
+  AgentOverlayPayload,
+  SubmitBatchResponse,
+  SubmitWebBatchRequest,
+} from '@point2ai/protocol';
 
 export const DEFAULT_HUB_PORT = 4242;
 
@@ -11,13 +15,22 @@ export const TOGGLE_COMMAND = 'toggle-picker';
 export type ExtensionMessage =
   | { type: 'POINT2AI_TOGGLE'; initialMode?: 'box' | 'element'; forceOpen?: boolean }
   | { type: 'POINT2AI_ANNOTATE_CONTEXT_TARGET' }
+  | { type: 'POINT2AI_RENDER_AI_OVERLAY'; overlay: AgentOverlayPayload }
+  | { type: 'POINT2AI_CLEAR_AI_OVERLAY'; overlayId?: string }
   | { type: 'TOGGLE_PICKER_FROM_POPUP' }
+  | { type: 'SYNC_OVERLAYS_FROM_POPUP' }
+  | { type: 'FETCH_MATCHING_OVERLAYS'; url: string }
+  | { type: 'CLEAR_HUB_OVERLAY'; overlayId?: string }
   | { type: 'CAPTURE_CLEAN_SCREENSHOT' }
   | { type: 'SUBMIT_BATCH'; payload: SubmitWebBatchRequest }
   | { type: 'CHECK_HUB_HEALTH'; port?: number };
 
 export type ToggleResponse =
   | { ok: true; active?: boolean }
+  | { ok: false; error: string };
+
+export type OverlayActionResponse =
+  | { ok: true; matchedCount?: number; unmatchedIds?: string[]; overlays?: AgentOverlayPayload[] }
   | { ok: false; error: string };
 
 export type CaptureScreenshotResponse =

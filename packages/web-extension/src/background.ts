@@ -1,4 +1,8 @@
-import type { SubmitBatchResponse } from '@point2ai/protocol';
+import {
+  matchesOverlayUrlPattern,
+  type AgentOverlayPayload,
+  type SubmitBatchResponse,
+} from '@point2ai/protocol';
 import {
   DEFAULT_HUB_PORT,
   STORAGE_KEYS,
@@ -7,6 +11,7 @@ import {
   type CaptureScreenshotResponse,
   type ExtensionMessage,
   type HubHealthResponse,
+  type OverlayActionResponse,
   type SubmitBatchMessageResponse,
   type ToggleResponse,
 } from './messages.js';
@@ -102,6 +107,7 @@ async function handleCaptureCleanScreenshot(
 async function handleSubmitBatch(
   msg: Extract<ExtensionMessage, { type: 'SUBMIT_BATCH' }>,
 ): Promise<SubmitBatchMessageResponse> {
+  void ensureOverlayStreamConnected();
   const port = await getHubPort();
   const url = `http://127.0.0.1:${port}/api/batches`;
 
@@ -188,15 +194,213 @@ async function handleCheckHubHealth(portOverride?: number): Promise<HubHealthRes
   }
 }
 
+async function fetchMatchingOverlays(pageUrl: string): Promise<OverlayActionResponse> {
+  void ensureOverlayStreamConnected();
+  const port = await getHubPort();
+  const url = `http://127.0.0.1:${port}/api/overlays?url=${encodeURIComponent(pageUrl)}`;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) {
+      return { ok: false, error: `HTTP ${response.status}` };
+    }
+    const json = (await response.json().catch(() => null)) as {
+      ok?: boolean;
+      overlays?: AgentOverlayPayload[];
+    } | null;
+    if (!json || json.ok !== true || !Array.isArray(json.overlays)) {
+      return { ok: false, error: 'Invalid overlays response' };
+    }
+    return { ok: true, overlays: json.overlays };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Hub overlays',
+    };
+  }
+}
+
+async function clearHubOverlay(overlayId?: string): Promise<OverlayActionResponse> {
+  const port = await getHubPort();
+  const url = overlayId
+    ? `http://127.0.0.1:${port}/api/overlays/${encodeURIComponent(overlayId)}/clear`
+    : `http://127.0.0.1:${port}/api/overlays/clear`;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok && response.status !== 404) {
+      return { ok: false, error: `HTTP ${response.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to clear Hub overlay',
+    };
+  }
+}
+
+async function dispatchOverlayToMatchingTabs(overlay: AgentOverlayPayload): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number' || !tab.url || isRestrictedPageUrl(tab.url)) continue;
+      if (!matchesOverlayUrlPattern(tab.url, overlay.urlPattern)) continue;
+      void chrome.tabs
+        .sendMessage(tab.id, {
+          type: 'POINT2AI_RENDER_AI_OVERLAY',
+          overlay,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
+    }
+  } catch {
+    // Ignore tab query errors
+  }
+}
+
+async function broadcastClearToTabs(overlayId?: string): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number' || !tab.url || isRestrictedPageUrl(tab.url)) continue;
+      void chrome.tabs
+        .sendMessage(tab.id, {
+          type: 'POINT2AI_CLEAR_AI_OVERLAY',
+          overlayId,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
+    }
+  } catch {
+    // Ignore tab query errors
+  }
+}
+
+async function handleSyncOverlaysToActiveTab(): Promise<OverlayActionResponse> {
+  const tab = await getActiveTab();
+  if (typeof tab?.id !== 'number' || !tab.url) {
+    return { ok: false, error: '未找到可用标签页' };
+  }
+  if (isRestrictedPageUrl(tab.url)) {
+    return { ok: false, error: RESTRICTED_PAGE_GUIDANCE };
+  }
+  const fetched = await fetchMatchingOverlays(tab.url);
+  if (!fetched.ok) return fetched;
+  const overlays = fetched.overlays ?? [];
+  if (overlays.length === 0) {
+    return { ok: true, overlays: [], matchedCount: 0 };
+  }
+  const res = await sendTabMessageWithInject(tab.id, tab.url, {
+    type: 'POINT2AI_RENDER_AI_OVERLAY',
+    overlay: overlays[0]!,
+  });
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  return { ok: true, overlays };
+}
+
+let sseActive = false;
+let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+function processSseBlock(rawBlock: string): void {
+  let eventName = 'message';
+  const dataLines: string[] = [];
+  for (const line of rawBlock.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      eventName = line.slice('event:'.length).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice('data:'.length).trim());
+    }
+  }
+  if (dataLines.length === 0) return;
+
+  try {
+    const parsed = JSON.parse(dataLines.join('\n')) as {
+      overlay?: AgentOverlayPayload;
+      clearedIds?: string[];
+      all?: boolean;
+    };
+    if (eventName === 'overlay' && parsed.overlay) {
+      void dispatchOverlayToMatchingTabs(parsed.overlay);
+    } else if (eventName === 'clear') {
+      if (parsed.all || !parsed.clearedIds || parsed.clearedIds.length === 0) {
+        void broadcastClearToTabs(undefined);
+      } else {
+        for (const id of parsed.clearedIds) {
+          void broadcastClearToTabs(id);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed SSE payload
+  }
+}
+
+async function ensureOverlayStreamConnected(): Promise<void> {
+  if (sseActive) return;
+  sseActive = true;
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+
+  let delayMs = 4000;
+  try {
+    const port = await getHubPort();
+    const response = await fetch(`http://127.0.0.1:${port}/api/overlays/stream`, {
+      method: 'GET',
+      headers: { Accept: 'text/event-stream' },
+    });
+    if (!response.ok || !response.body) {
+      delayMs = 10_000;
+      return;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx !== -1) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        processSseBlock(block);
+        sepIdx = buffer.indexOf('\n\n');
+      }
+    }
+  } catch {
+    // Hub daemon offline or disconnected; reconnect softly later
+    delayMs = 12_000;
+  } finally {
+    sseActive = false;
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
+      void ensureOverlayStreamConnected();
+    }, delayMs);
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   registerContextMenus();
+  void ensureOverlayStreamConnected();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   registerContextMenus();
+  void ensureOverlayStreamConnected();
 });
 
 registerContextMenus();
+void ensureOverlayStreamConnected();
 
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
   if (typeof tab?.id !== 'number') return;
@@ -256,6 +460,21 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 
   if (msg.type === 'CHECK_HUB_HEALTH') {
     void handleCheckHubHealth(msg.port).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'FETCH_MATCHING_OVERLAYS') {
+    void fetchMatchingOverlays(msg.url).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'CLEAR_HUB_OVERLAY') {
+    void clearHubOverlay(msg.overlayId).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'SYNC_OVERLAYS_FROM_POPUP') {
+    void handleSyncOverlaysToActiveTab().then(sendResponse);
     return true;
   }
 

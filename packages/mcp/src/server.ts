@@ -1,8 +1,17 @@
 import fs from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
-import { BatchStore, createBatchToolService } from '@point2ai/hub';
 import {
+  BatchStore,
+  BatchValidationError,
+  OverlayStore,
+  createBatchToolService,
+  resolveHubConfig,
+} from '@point2ai/hub';
+import {
+  AGENT_OVERLAY_KINDS,
   formatBatchMarkdown,
+  formatOverlayListMarkdown,
+  formatOverlaySummaryMarkdown,
   type AnnotationMode,
   type BatchStatus,
 } from '@point2ai/protocol';
@@ -54,12 +63,16 @@ interface ToolCallResult {
 export interface McpServerOptions {
   homeDir?: string;
   store?: BatchStore;
+  overlayStore?: OverlayStore;
+  hubPort?: number;
+  disableHubNotify?: boolean;
   input?: Readable;
   output?: Writable;
 }
 
 export interface McpServerInstance {
   store: BatchStore;
+  overlayStore: OverlayStore;
   handleMessage: (msg: unknown) => Promise<JsonRpcResponse | null>;
   start: () => void;
   stop: () => void;
@@ -178,6 +191,123 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'point2ai_push_overlay',
+    description:
+      'Push AI-generated visual annotations (highlights, review notes, change callouts, or inline questions) onto the user’s live browser page via point2ai Hub / browser extension.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        urlPattern: {
+          type: 'string',
+          description:
+            'Optional URL glob/prefix pattern (e.g. "http://localhost:3000/pricing*") limiting which tabs show this overlay. Omit to match any active tab.',
+        },
+        title: {
+          type: 'string',
+          description: 'Optional concise title displayed in the overlay header pill.',
+        },
+        createdBy: {
+          type: 'string',
+          description: 'Optional agent identifier (e.g. "claude-code", "cursor").',
+        },
+        ttlMs: {
+          type: 'number',
+          description: 'Optional auto-expiration duration in milliseconds.',
+        },
+        annotations: {
+          type: 'array',
+          description: 'List of 1..32 annotations to display on the page.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Optional stable identifier for this item.' },
+              selector: {
+                type: 'string',
+                description: 'CSS selector matching the target DOM element on the page.',
+              },
+              textMatch: {
+                type: 'string',
+                description: 'Optional fallback visible text substring to locate an element.',
+              },
+              rect: {
+                type: 'object',
+                description: 'Optional viewport pixel rectangle fallback ({ x, y, w, h }).',
+                properties: {
+                  x: { type: 'number' },
+                  y: { type: 'number' },
+                  w: { type: 'number' },
+                  h: { type: 'number' },
+                },
+                required: ['x', 'y', 'w', 'h'],
+              },
+              kind: {
+                type: 'string',
+                enum: [...AGENT_OVERLAY_KINDS],
+                description:
+                  'Visual style kind: "changed" (green), "question" (amber with inline reply), "warning" (red), "highlight" or "info" (blue/cyan).',
+              },
+              label: {
+                type: 'string',
+                description: 'Concise annotation text displayed on the page.',
+              },
+              detail: {
+                type: 'string',
+                description: 'Optional longer explanation shown when hovered or expanded.',
+              },
+              sourceHint: {
+                type: 'string',
+                description: 'Optional source file:line reference (e.g. "src/PricingCard.tsx:64").',
+              },
+              allowReply: {
+                type: 'boolean',
+                description: 'Allow the user to reply inline inside this annotation bubble (defaults to true for kind="question").',
+              },
+              replyPlaceholder: {
+                type: 'string',
+                description: 'Optional placeholder text for the inline reply input.',
+              },
+            },
+            required: ['label'],
+          },
+        },
+      },
+      required: ['annotations'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'point2ai_list_overlays',
+    description: 'List currently active AI-generated overlays (optionally filtered by target page URL).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Optional page URL to filter matching overlays.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of overlays to return.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'point2ai_clear_overlays',
+    description: 'Clear a specific AI overlay by ID, or clear all active AI overlays when id is omitted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: 'Optional overlay ID to clear. Omit to clear all active overlays.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -203,8 +333,29 @@ function makeBatchResult(batch: NonNullable<Awaited<ReturnType<BatchStore['getBa
   return { content };
 }
 
+async function notifyHubOverlay(
+  port: number,
+  disabled: boolean,
+  body: Record<string, unknown>,
+): Promise<void> {
+  if (disabled) return;
+  try {
+    await fetch(`http://127.0.0.1:${port}/api/overlays/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(400),
+    });
+  } catch {
+    // Hub daemon may not be running; overlay is already persisted on disk.
+  }
+}
+
 async function callTool(
   store: BatchStore,
+  overlayStore: OverlayStore,
+  hubPort: number,
+  disableHubNotify: boolean,
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolCallResult> {
@@ -377,13 +528,76 @@ async function callTool(
       };
     }
 
+    case 'point2ai_push_overlay': {
+      try {
+        const overlay = await overlayStore.saveOverlay(args);
+        await notifyHubOverlay(hubPort, disableHubNotify, {
+          event: 'overlay',
+          id: overlay.id,
+        });
+        return {
+          content: [{ type: 'text', text: formatOverlaySummaryMarkdown(overlay) }],
+        };
+      } catch (err) {
+        if (err instanceof BatchValidationError) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: err.message }],
+          };
+        }
+        throw err;
+      }
+    }
+
+    case 'point2ai_list_overlays': {
+      const url = typeof args.url === 'string' ? args.url : undefined;
+      const limit =
+        typeof args.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
+          ? Math.floor(args.limit)
+          : undefined;
+      const overlays = await overlayStore.listOverlays({ url, limit });
+      return {
+        content: [{ type: 'text', text: formatOverlayListMarkdown(overlays) }],
+      };
+    }
+
+    case 'point2ai_clear_overlays': {
+      const id = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined;
+      const result = await overlayStore.clearOverlay(id);
+      await notifyHubOverlay(hubPort, disableHubNotify, {
+        event: 'clear',
+        clearedIds: result.clearedIds,
+      });
+      if (id && result.clearedIds.length === 0) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Overlay not found: ${id}` }],
+        };
+      }
+      return {
+        content: [
+          {
+            type: 'text',
+            text:
+              result.clearedIds.length > 0
+                ? `Cleared ${result.clearedIds.length} overlay(s): ${result.clearedIds.join(', ')}`
+                : 'No active overlays to clear.',
+          },
+        ],
+      };
+    }
+
     default:
       throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
   }
 }
 
 export function createMcpServer(options: McpServerOptions = {}): McpServerInstance {
-  const store = options.store ?? new BatchStore({ homeDir: options.homeDir });
+  const cfg = resolveHubConfig({ homeDir: options.homeDir, port: options.hubPort });
+  const store = options.store ?? new BatchStore({ homeDir: cfg.homeDir });
+  const overlayStore = options.overlayStore ?? new OverlayStore({ homeDir: store.homeDir });
+  const hubPort = options.hubPort ?? cfg.port;
+  const disableHubNotify = options.disableHubNotify ?? false;
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
 
@@ -469,7 +683,14 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
               error: { code: -32602, message: 'Invalid params: missing tool name' },
             };
           }
-          const result = await callTool(store, toolName, args);
+          const result = await callTool(
+            store,
+            overlayStore,
+            hubPort,
+            disableHubNotify,
+            toolName,
+            args,
+          );
           return {
             jsonrpc: '2.0',
             id,
@@ -607,6 +828,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
 
   return {
     store,
+    overlayStore,
     handleMessage,
     start,
     stop,

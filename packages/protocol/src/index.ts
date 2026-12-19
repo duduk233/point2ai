@@ -3,3 +3,4 @@ export * from './validation.js';
 export * from './draft.js';
 export * from './format.js';
 export * from './geometry.js';
+export * from './overlay.js';

@@ -1,15 +1,20 @@
 import {
+  createOverlayId,
   describeDisplacement,
+  validatePushOverlayRequest,
+  type AgentOverlayPayload,
   type RectPx,
   type SubmitWebBatchRequest,
   type WebElementReference,
   type WebMoveIntent,
   type WebTarget,
 } from '@point2ai/protocol';
+import { AiOverlayController, type AiOverlayReplyContext } from './ai-overlay.js';
 import type {
   CaptureScreenshotResponse,
   ExtensionMessage,
   HubHealthResponse,
+  OverlayActionResponse,
   SubmitBatchMessageResponse,
   ToggleResponse,
 } from './messages.js';
@@ -20,11 +25,13 @@ import {
 import {
   copyTextToClipboard,
   ensurePageProbeScript,
+  ensureWebMcpScript,
   mountCursorStyle,
   nextAnimationFrame,
   probeElementSourceLocation,
   unmountCursorStyle,
 } from './page-bridge.js';
+import { WEBMCP_REQUEST_EVENT, WEBMCP_RESPONSE_EVENT } from './webmcp.js';
 import {
   computeUnionRect,
   findElementsInRegion,
@@ -102,6 +109,7 @@ class Point2AiOverlay {
   private itemNodes = new Map<string, ItemDomNodes>();
   private activeItemId: string | null = null;
   private listOpen = false;
+  private moreOpen = false;
   private previewOpen = false;
   private previewTab: 'prompt' | 'summary' = 'prompt';
   private hoveredEl: Element | null = null;
@@ -118,6 +126,14 @@ class Point2AiOverlay {
     origLeft: number;
     origTop: number;
   } | null = null;
+  private hudManuallyMoved = false;
+  private hudDrag: {
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null = null;
+  private lastEscAt = 0;
   private suppressNextClickUntil = 0;
   private lastMouseX: number | null = null;
   private lastMouseY: number | null = null;
@@ -128,6 +144,7 @@ class Point2AiOverlay {
   private hostEl: HTMLDivElement | null = null;
   private shadowRoot: ShadowRoot | null = null;
   private rootEl: HTMLDivElement | null = null;
+  private viewportGlowEl: HTMLDivElement | null = null;
   private hoverBoxEl: HTMLDivElement | null = null;
   private hoverPillEl: HTMLDivElement | null = null;
   private dragBoxEl: HTMLDivElement | null = null;
@@ -147,6 +164,10 @@ class Point2AiOverlay {
   private popoverConfirmBtn: HTMLButtonElement | null = null;
   private popoverDeleteBtn: HTMLButtonElement | null = null;
   private hudEl: HTMLDivElement | null = null;
+  private hudDragEl: HTMLSpanElement | null = null;
+  private hudProgressiveEl: HTMLDivElement | null = null;
+  private moreBtnEl: HTMLButtonElement | null = null;
+  private moreMenuEl: HTMLDivElement | null = null;
   private modeBoxBtnEl: HTMLButtonElement | null = null;
   private modeArrowBtnEl: HTMLButtonElement | null = null;
   private modeElementBtnEl: HTMLButtonElement | null = null;
@@ -336,24 +357,48 @@ class Point2AiOverlay {
       }
     });
 
+    this.hudDragEl?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.hudEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = this.hudEl.getBoundingClientRect();
+      this.hudDrag = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origLeft: rect.left,
+        origTop: rect.top,
+      };
+      this.hudEl.classList.add('is-dragging');
+    });
+
+    this.moreBtnEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMoreMenu();
+    });
+
     this.listToggleBtnEl?.addEventListener('click', () => {
       if (this.items.length === 0) return;
+      this.toggleMoreMenu(false);
       this.toggleListDropdown();
     });
 
     this.clearBtnEl?.addEventListener('click', () => {
+      this.toggleMoreMenu(false);
       this.clearAllItems(true);
     });
 
     this.hudClearBtnEl?.addEventListener('click', () => {
+      this.toggleMoreMenu(false);
       this.clearAllItems(true);
     });
 
     this.previewBtnEl?.addEventListener('click', () => {
+      this.toggleMoreMenu(false);
       this.openPreviewModal();
     });
 
     this.copyBtnEl?.addEventListener('click', () => {
+      this.toggleMoreMenu(false);
       void this.copyLivePrompt();
     });
 
@@ -439,6 +484,7 @@ class Point2AiOverlay {
     this.snackbarEl?.classList.remove('show');
 
     if (this.hudEl) this.hudEl.style.display = 'flex';
+    if (this.viewportGlowEl) this.viewportGlowEl.style.display = 'block';
     if (this.itemsLayerEl) this.itemsLayerEl.style.display = 'block';
     if (this.screenshotCheckboxEl) {
       this.screenshotCheckboxEl.checked = this.attachScreenshot;
@@ -457,9 +503,12 @@ class Point2AiOverlay {
     });
     document.addEventListener('click', this.handleDocumentClick, true);
     document.addEventListener('keydown', this.handleKeyDown, true);
+    document.addEventListener('keyup', this.handleKeyUp, true);
+    window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('scroll', this.handleViewportChange, true);
     window.addEventListener('resize', this.handleViewportChange, true);
 
+    document.dispatchEvent(new CustomEvent('point2ai:picker-state', { detail: { active: true } }));
     this.renderAll();
   }
 
@@ -491,9 +540,14 @@ class Point2AiOverlay {
     this.lastMouseY = null;
     this.hoverRafPending = false;
     this.viewportRafPending = false;
+    this.hudDrag = null;
+    this.hudManuallyMoved = false;
+    this.lastEscAt = 0;
+    this.rootEl?.classList.remove('is-peeking');
     this.resetDragState();
 
     unmountCursorStyle();
+    document.dispatchEvent(new CustomEvent('point2ai:picker-state', { detail: { active: false } }));
 
     document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
     document.removeEventListener('pointermove', this.handleDocumentPointerMove, true);
@@ -504,6 +558,8 @@ class Point2AiOverlay {
     document.removeEventListener('touchstart', this.handlePointerBlock, true);
     document.removeEventListener('click', this.handleDocumentClick, true);
     document.removeEventListener('keydown', this.handleKeyDown, true);
+    document.removeEventListener('keyup', this.handleKeyUp, true);
+    window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('scroll', this.handleViewportChange, true);
     window.removeEventListener('resize', this.handleViewportChange, true);
 
@@ -511,10 +567,12 @@ class Point2AiOverlay {
     if (this.hoverPillEl) this.hoverPillEl.style.display = 'none';
     if (this.popoverEl) this.popoverEl.classList.remove('open');
     this.toggleListDropdown(false);
+    this.toggleMoreMenu(false);
     this.closePreviewModal();
 
     if (keepSnackbar) {
       if (this.hudEl) this.hudEl.style.display = 'none';
+      if (this.viewportGlowEl) this.viewportGlowEl.style.display = 'none';
       if (this.itemsLayerEl) this.itemsLayerEl.style.display = 'none';
       if (this.previewMatchesEl) this.previewMatchesEl.replaceChildren();
       return;
@@ -592,6 +650,30 @@ class Point2AiOverlay {
 
   private handleDocumentPointerMove = (event: PointerEvent): void => {
     if (!this.active) return;
+
+    if (this.hudDrag && this.hudEl) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.hudManuallyMoved = true;
+      const hudW = this.hudEl.offsetWidth || 320;
+      const hudH = this.hudEl.offsetHeight || 40;
+      const maxLeft = Math.max(12, window.innerWidth - hudW - 12);
+      const maxTop = Math.max(12, window.innerHeight - hudH - 12);
+      const nextLeft = Math.max(
+        12,
+        Math.min(maxLeft, this.hudDrag.origLeft + (event.clientX - this.hudDrag.startX)),
+      );
+      const nextTop = Math.max(
+        12,
+        Math.min(maxTop, this.hudDrag.origTop + (event.clientY - this.hudDrag.startY)),
+      );
+      this.hudEl.style.transform = 'none';
+      this.hudEl.style.bottom = 'auto';
+      this.hudEl.style.left = `${Math.round(nextLeft)}px`;
+      this.hudEl.style.top = `${Math.round(nextTop)}px`;
+      this.positionHudDropdowns();
+      return;
+    }
 
     if (this.popoverDrag && this.popoverEl) {
       event.preventDefault();
@@ -672,6 +754,12 @@ class Point2AiOverlay {
   private handleDocumentPointerUp = (event: PointerEvent): void => {
     if (!this.active) return;
 
+    if (this.hudDrag) {
+      this.hudDrag = null;
+      this.hudEl?.classList.remove('is-dragging');
+      return;
+    }
+
     if (this.popoverDrag) {
       this.popoverDrag = null;
       this.popoverHeaderEl?.classList.remove('is-dragging');
@@ -743,6 +831,10 @@ class Point2AiOverlay {
   };
 
   private handleDocumentPointerCancel = (): void => {
+    if (this.hudDrag) {
+      this.hudDrag = null;
+      this.hudEl?.classList.remove('is-dragging');
+    }
     if (this.popoverDrag) {
       this.popoverDrag = null;
       this.popoverHeaderEl?.classList.remove('is-dragging');
@@ -781,10 +873,21 @@ class Point2AiOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      const now = Date.now();
+      const isDoubleEsc = now - this.lastEscAt <= 350;
+      this.lastEscAt = now;
+
+      if (isDoubleEsc) {
+        this.exitPicker();
+        return;
+      }
+
       if (this.dragState) {
         this.resetDragState();
       } else if (this.previewOpen) {
         this.closePreviewModal();
+      } else if (this.moreOpen) {
+        this.toggleMoreMenu(false);
       } else if (this.listOpen) {
         this.toggleListDropdown(false);
       } else if (this.activeItemId) {
@@ -792,6 +895,12 @@ class Point2AiOverlay {
       } else {
         this.exitPicker();
       }
+      return;
+    }
+
+    if (event.code === 'Space' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      this.rootEl?.classList.add('is-peeking');
       return;
     }
 
@@ -815,6 +924,16 @@ class Point2AiOverlay {
         this.setToolMode('element');
       }
     }
+  };
+
+  private handleKeyUp = (event: KeyboardEvent): void => {
+    if (event.code === 'Space') {
+      this.rootEl?.classList.remove('is-peeking');
+    }
+  };
+
+  private handleWindowBlur = (): void => {
+    this.rootEl?.classList.remove('is-peeking');
   };
 
   private handleViewportChange = (): void => {
@@ -1221,9 +1340,15 @@ class Point2AiOverlay {
   }
 
   private getHudReserveHeight(): number {
-    if (!this.hudEl || this.hudEl.style.display === 'none') return 86;
+    if (!this.hudEl || this.hudEl.style.display === 'none') return 16;
+    if (this.hudManuallyMoved) {
+      const rect = this.hudEl.getBoundingClientRect();
+      if (rect.bottom < window.innerHeight - 100) {
+        return 16;
+      }
+    }
     const h = this.hudEl.offsetHeight;
-    return h > 0 ? h + 32 : 86;
+    return h > 0 ? h + 28 : 74;
   }
 
   private formatHoverLabel(el: Element, rect: DOMRect): string {
@@ -1762,6 +1887,64 @@ class Point2AiOverlay {
     };
   }
 
+  private positionHudDropdowns(): void {
+    if (!this.hudEl) return;
+    const rect = this.hudEl.getBoundingClientRect();
+    const openBelow = rect.top < 260;
+
+    if (this.listDropdownEl) {
+      if (openBelow) {
+        this.listDropdownEl.style.bottom = 'auto';
+        this.listDropdownEl.style.top = `${Math.min(window.innerHeight - 160, Math.round(rect.bottom + 8))}px`;
+      } else {
+        this.listDropdownEl.style.top = 'auto';
+        this.listDropdownEl.style.bottom = `${Math.max(12, Math.round(window.innerHeight - rect.top + 8))}px`;
+      }
+      if (this.hudManuallyMoved) {
+        const dropW = this.listDropdownEl.offsetWidth || 360;
+        const left = Math.max(12, Math.min(window.innerWidth - dropW - 12, Math.round(rect.left)));
+        this.listDropdownEl.style.transform = 'none';
+        this.listDropdownEl.style.left = `${left}px`;
+      } else {
+        this.listDropdownEl.style.left = '50%';
+        this.listDropdownEl.style.transform = 'translateX(-50%)';
+      }
+    }
+
+    if (this.moreMenuEl) {
+      if (openBelow) {
+        this.moreMenuEl.style.bottom = 'auto';
+        this.moreMenuEl.style.top = `${Math.min(window.innerHeight - 160, Math.round(rect.bottom + 8))}px`;
+      } else {
+        this.moreMenuEl.style.top = 'auto';
+        this.moreMenuEl.style.bottom = `${Math.max(12, Math.round(window.innerHeight - rect.top + 8))}px`;
+      }
+      const menuW = this.moreMenuEl.offsetWidth || 224;
+      const rightAligned = Math.round(rect.right - menuW);
+      const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, rightAligned));
+      this.moreMenuEl.style.transform = 'none';
+      this.moreMenuEl.style.left = `${left}px`;
+    }
+  }
+
+  private toggleMoreMenu(force?: boolean): void {
+    const next = force ?? !this.moreOpen;
+    this.moreOpen = next;
+    if (next && this.listOpen) {
+      this.toggleListDropdown(false);
+    }
+    if (this.moreMenuEl) {
+      this.moreMenuEl.hidden = !next;
+    }
+    if (this.moreBtnEl) {
+      this.moreBtnEl.classList.toggle('is-open', next);
+      this.moreBtnEl.setAttribute('aria-expanded', String(next));
+    }
+    if (next) {
+      this.positionHudDropdowns();
+    }
+  }
+
   private toggleListDropdown(force?: boolean): void {
     const next = force ?? !this.listOpen;
     this.listOpen = next;
@@ -1773,6 +1956,7 @@ class Point2AiOverlay {
       this.listToggleBtnEl.setAttribute('aria-expanded', String(next));
     }
     if (next) {
+      this.positionHudDropdowns();
       this.renderListDropdown();
     }
   }
@@ -1973,16 +2157,13 @@ class Point2AiOverlay {
     const totalCount = this.items.length;
     const effectiveCount = this.getEffectiveItems().length;
 
+    if (this.hudProgressiveEl) {
+      this.hudProgressiveEl.hidden = totalCount === 0;
+    }
+
     if (this.listToggleBtnEl) {
       this.listToggleBtnEl.classList.toggle('has-items', totalCount > 0);
-      this.listToggleBtnEl.textContent =
-        totalCount > 0
-          ? `已标 ${totalCount} 条 ▾`
-          : this.toolMode === 'box'
-            ? '拖框选区域或点击元素'
-            : this.toolMode === 'arrow'
-              ? '从元素按住拖箭头至新位置'
-              : '点击页面元素开始批注';
+      this.listToggleBtnEl.textContent = `已标 ${totalCount} 条 ▾`;
       this.listToggleBtnEl.disabled = totalCount === 0;
     }
 
@@ -1990,6 +2171,10 @@ class Point2AiOverlay {
       this.toggleListDropdown(false);
     } else if (this.listOpen) {
       this.renderListDropdown();
+    }
+
+    if (totalCount === 0 && this.moreOpen) {
+      this.toggleMoreMenu(false);
     }
 
     if (this.previewBtnEl) {
@@ -2062,6 +2247,31 @@ class Point2AiOverlay {
         this.hostEl.style.display = prevDisplay;
       }
     }
+  }
+
+  public getAnnotationsSnapshot(): {
+    itemCount: number;
+    url: string;
+    title: string;
+    markdown: string;
+    items: Array<{ index: number; note: string; target: WebTarget }>;
+  } {
+    const effective = this.getEffectiveItems();
+    const payload = this.buildRequestPayload(effective);
+    return {
+      itemCount: effective.length,
+      url: window.location.href,
+      title: document.title || window.location.hostname || 'Untitled page',
+      markdown:
+        effective.length > 0
+          ? renderWebBatchMarkdownPreview(payload, { attachScreenshot: false })
+          : '',
+      items: effective.map(({ item, note, index }) => ({
+        index,
+        note,
+        target: item.target,
+      })),
+    };
   }
 
   private async submitAll(): Promise<void> {
@@ -2176,12 +2386,177 @@ class Point2AiOverlay {
   }
 }
 
+function buildReplyTargetFromElement(
+  el: Element | null,
+  fallbackSelector?: string,
+  fallbackRect?: RectPx,
+): WebTarget {
+  if (el && el.isConnected) {
+    ensurePageProbeScript();
+    const r = el.getBoundingClientRect();
+    const rect: RectPx = {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.max(1, Math.round(r.width)),
+      h: Math.max(1, Math.round(r.height)),
+    };
+    const sourceLocation = probeElementSourceLocation(el);
+    return {
+      kind: 'web',
+      selector: buildCssSelector(el),
+      breadcrumb: buildBreadcrumb(el),
+      tagName: el.tagName.toLowerCase(),
+      rect,
+      textPreview: extractTextPreview(el),
+      attributes: extractAttributes(el),
+      computedStyles: extractComputedStyles(el),
+      outerHtmlSnippet: sanitizeOuterHtml(el),
+      ...(sourceLocation ? { sourceLocation } : {}),
+    };
+  }
+
+  return {
+    kind: 'web',
+    selector: fallbackSelector || 'body',
+    breadcrumb: [fallbackSelector || 'body'],
+    tagName: 'body',
+    rect: fallbackRect ?? { x: 0, y: 0, w: 1, h: 1 },
+    outerHtmlSnippet: fallbackSelector ? `<!-- ${fallbackSelector} -->` : '<body></body>',
+  };
+}
+
+async function submitAiOverlayReply(
+  ctx: AiOverlayReplyContext,
+): Promise<{ ok: boolean; message: string }> {
+  const target = buildReplyTargetFromElement(
+    ctx.element,
+    ctx.annotation.selector,
+    ctx.annotation.rect,
+  );
+  const note = `[回复 AI 标注 "${ctx.annotation.label}"] ${ctx.replyText}`;
+  const payload: SubmitWebBatchRequest = {
+    mode: 'web',
+    context: {
+      url: window.location.href,
+      title: document.title || window.location.hostname || 'Untitled page',
+      viewport: {
+        width: Math.max(1, Math.round(window.innerWidth)),
+        height: Math.max(1, Math.round(window.innerHeight)),
+        dpr: Number(window.devicePixelRatio || 1),
+      },
+      userAgent: navigator.userAgent,
+    },
+    items: [{ note, target }],
+  };
+
+  try {
+    const response = (await chrome.runtime.sendMessage<
+      ExtensionMessage,
+      SubmitBatchMessageResponse
+    >({
+      type: 'SUBMIT_BATCH',
+      payload,
+    })) as SubmitBatchMessageResponse | undefined;
+
+    if (response?.ok) {
+      if (!response.data.clipboardCopied) {
+        await copyTextToClipboard(response.data.markdown);
+      }
+      return { ok: true, message: `✓ 已回传给 Agent (${response.data.batch.id})` };
+    }
+  } catch {
+    // Fall through to clipboard fallback
+  }
+
+  const fallbackMarkdown = renderWebBatchMarkdownFallback(payload);
+  const copied = await copyTextToClipboard(fallbackMarkdown);
+  return copied
+    ? { ok: true, message: '✓ Hub 未启动，已复制回复提示词到剪贴板' }
+    : { ok: false, message: '回传失败且无法写入剪贴板' };
+}
+
 (function initContentScript() {
   const win = window as ContentWindow;
   if (win.__POINT2AI_CONTENT_INITIALIZED__) return;
   win.__POINT2AI_CONTENT_INITIALIZED__ = true;
 
   const overlay = new Point2AiOverlay();
+  const aiOverlay = new AiOverlayController({
+    onReply: submitAiOverlayReply,
+    onClear: (overlayId) => {
+      void chrome.runtime
+        .sendMessage<ExtensionMessage, OverlayActionResponse>({
+          type: 'CLEAR_HUB_OVERLAY',
+          overlayId,
+        })
+        .catch(() => undefined);
+    },
+  });
+
+  ensureWebMcpScript();
+
+  // Bridge WebMCP (MAIN-world) tool calls to the isolated content script
+  document.addEventListener(WEBMCP_REQUEST_EVENT, (event) => {
+    const detail = (
+      event as CustomEvent<{
+        requestId?: string;
+        action?: 'push_overlay' | 'clear_overlay' | 'get_annotations';
+        payload?: Record<string, unknown>;
+      }>
+    ).detail;
+    if (!detail?.requestId || !detail.action) return;
+
+    const reply = (ok: boolean, result?: unknown, error?: string) => {
+      document.dispatchEvent(
+        new CustomEvent(WEBMCP_RESPONSE_EVENT, {
+          detail: { requestId: detail.requestId, ok, result, error },
+        }),
+      );
+    };
+
+    try {
+      if (detail.action === 'push_overlay') {
+        const validated = validatePushOverlayRequest(detail.payload);
+        if (!validated.ok) {
+          reply(false, undefined, validated.error);
+          return;
+        }
+        const payload: AgentOverlayPayload = {
+          id: createOverlayId(),
+          version: 1,
+          createdAt: new Date().toISOString(),
+          createdBy: validated.data.createdBy ?? 'webmcp',
+          ...validated.data,
+        };
+        const rendered = aiOverlay.renderOverlay(payload);
+        reply(true, {
+          ok: true,
+          overlayId: payload.id,
+          matchedCount: rendered.matchedCount,
+          unmatchedIds: rendered.unmatchedIds,
+        });
+        return;
+      }
+
+      if (detail.action === 'clear_overlay') {
+        const overlayId =
+          typeof detail.payload?.overlayId === 'string' ? detail.payload.overlayId : undefined;
+        aiOverlay.clear(overlayId);
+        reply(true, { ok: true, cleared: true });
+        return;
+      }
+
+      if (detail.action === 'get_annotations') {
+        reply(true, overlay.getAnnotationsSnapshot());
+        return;
+      }
+
+      reply(false, undefined, `Unknown WebMCP action: ${String(detail.action)}`);
+    } catch (err) {
+      reply(false, undefined, err instanceof Error ? err.message : String(err));
+    }
+  });
+
   let lastContextTarget: Element | null = null;
   let lastContextAt = 0;
 
@@ -2189,13 +2564,30 @@ class Point2AiOverlay {
     'contextmenu',
     (event) => {
       const target = event.target;
-      if (target instanceof Element && !overlay.isInsideOverlay(target)) {
+      if (
+        target instanceof Element &&
+        !overlay.isInsideOverlay(target) &&
+        !aiOverlay.isInside(target)
+      ) {
         lastContextTarget = target;
         lastContextAt = Date.now();
       }
     },
     true,
   );
+
+  // Pull any active AI overlay already waiting in Hub for this page URL
+  void chrome.runtime
+    .sendMessage<ExtensionMessage, OverlayActionResponse>({
+      type: 'FETCH_MATCHING_OVERLAYS',
+      url: window.location.href,
+    })
+    .then((res) => {
+      if (res?.ok && res.overlays && res.overlays.length > 0) {
+        aiOverlay.renderOverlay(res.overlays[0]!);
+      }
+    })
+    .catch(() => undefined);
 
   chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
     const msg = rawMessage as ExtensionMessage | undefined;
@@ -2213,6 +2605,24 @@ class Point2AiOverlay {
     if (msg.type === 'POINT2AI_ANNOTATE_CONTEXT_TARGET') {
       const active = overlay.annotateContextTarget(lastContextTarget, lastContextAt);
       const res: ToggleResponse = { ok: true, active };
+      sendResponse(res);
+      return false;
+    }
+
+    if (msg.type === 'POINT2AI_RENDER_AI_OVERLAY') {
+      const rendered = aiOverlay.renderOverlay(msg.overlay);
+      const res: OverlayActionResponse = {
+        ok: true,
+        matchedCount: rendered.matchedCount,
+        unmatchedIds: rendered.unmatchedIds,
+      };
+      sendResponse(res);
+      return false;
+    }
+
+    if (msg.type === 'POINT2AI_CLEAR_AI_OVERLAY') {
+      aiOverlay.clear(msg.overlayId);
+      const res: OverlayActionResponse = { ok: true };
       sendResponse(res);
       return false;
     }

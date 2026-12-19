@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   formatBatchMarkdown,
+  formatOverlaySummaryMarkdown,
   type AnnotationMode,
   type BatchStatus,
   type SubmitBatchRequest,
@@ -20,6 +21,7 @@ import {
   sendJson,
   serveBatchAssetFile,
 } from './http-utils.js';
+import { OverlayStore } from './overlay-store.js';
 import { BatchStore, BatchValidationError, decodeBase64Image } from './store.js';
 
 const CORS_ORIGIN_PATTERNS = [
@@ -47,12 +49,14 @@ export interface HubServerOptions {
   maxBatches?: number;
   noClipboard?: boolean;
   store?: BatchStore;
+  overlayStore?: OverlayStore;
   annotatorDistDir?: string;
 }
 
 export interface HubServerInstance {
   server: http.Server;
   store: BatchStore;
+  overlayStore: OverlayStore;
   port: number;
   listen: () => Promise<{ port: number; host: string; url: string }>;
   close: () => Promise<void>;
@@ -69,7 +73,7 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
@@ -265,10 +269,35 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
   const host = options.host ?? '127.0.0.1';
   const configuredPort = options.port ?? cfg.port;
   const store = options.store ?? new BatchStore({ homeDir: cfg.homeDir, maxBatches: cfg.maxBatches });
+  const overlayStore = options.overlayStore ?? new OverlayStore({ homeDir: cfg.homeDir });
   const noClipboard = options.noClipboard ?? cfg.noClipboard;
   const annotatorDistDir = options.annotatorDistDir ?? resolveDefaultAnnotatorDistDir();
 
   let activePort = configuredPort;
+
+  const sseClients = new Set<ServerResponse>();
+  const writeSseEvent = (client: ServerResponse, event: string, data: unknown): void => {
+    try {
+      client.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch {
+      sseClients.delete(client);
+    }
+  };
+  const broadcastOverlayEvent = (event: 'overlay' | 'clear', data: unknown): void => {
+    for (const client of sseClients) {
+      writeSseEvent(client, event, data);
+    }
+  };
+  const sseKeepaliveTimer = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': keepalive\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25_000);
+  sseKeepaliveTimer.unref();
 
   const server = http.createServer(async (req, res) => {
     applyCorsHeaders(req, res);
@@ -405,6 +434,121 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         return;
       }
 
+      // GET /api/overlays/stream (Server-Sent Events for real-time AI overlays)
+      if (method === 'GET' && pathname === '/api/overlays/stream') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders?.();
+        res.write(': connected\n\n');
+        sseClients.add(res);
+
+        const initialUrl = url.searchParams.get('url') ?? undefined;
+        const activeOverlays = await overlayStore.listOverlays({ url: initialUrl });
+        writeSseEvent(res, 'snapshot', { overlays: activeOverlays });
+
+        req.on('close', () => {
+          sseClients.delete(res);
+        });
+        return;
+      }
+
+      // POST /api/overlays/notify (internal trigger from stdio MCP after disk write)
+      if (method === 'POST' && pathname === '/api/overlays/notify') {
+        const body = (await readJsonBody(req, { allowEmpty: true })) as {
+          event?: unknown;
+          id?: unknown;
+          clearedIds?: unknown;
+        };
+        if (body?.event === 'overlay' && typeof body.id === 'string') {
+          const overlay = await overlayStore.getOverlay(body.id);
+          if (overlay) {
+            broadcastOverlayEvent('overlay', { overlay });
+          }
+        } else if (body?.event === 'clear') {
+          const clearedIds = Array.isArray(body.clearedIds)
+            ? body.clearedIds.filter((item): item is string => typeof item === 'string')
+            : [];
+          broadcastOverlayEvent('clear', { clearedIds, all: clearedIds.length === 0 });
+        }
+        sendJson(res, 200, { ok: true, subscribers: sseClients.size });
+        return;
+      }
+
+      // POST /api/overlays/clear
+      if (method === 'POST' && pathname === '/api/overlays/clear') {
+        const result = await overlayStore.clearOverlay();
+        broadcastOverlayEvent('clear', { clearedIds: result.clearedIds, all: true });
+        sendJson(res, 200, { ok: true, clearedIds: result.clearedIds });
+        return;
+      }
+
+      // POST /api/overlays/:id/clear or DELETE /api/overlays/:id
+      const overlayClearMatch =
+        method === 'POST'
+          ? pathname.match(/^\/api\/overlays\/([^/]+)\/clear$/)
+          : method === 'DELETE'
+            ? pathname.match(/^\/api\/overlays\/([^/]+)$/)
+            : null;
+      if (overlayClearMatch?.[1]) {
+        const id = safeDecodeParam(overlayClearMatch[1]);
+        if (!id) {
+          sendJson(res, 400, { ok: false, error: 'Invalid overlay ID' });
+          return;
+        }
+        const result = await overlayStore.clearOverlay(id);
+        if (result.clearedIds.length === 0) {
+          sendJson(res, 404, { ok: false, error: 'Overlay not found' });
+          return;
+        }
+        broadcastOverlayEvent('clear', { clearedIds: result.clearedIds, all: false });
+        sendJson(res, 200, { ok: true, clearedIds: result.clearedIds });
+        return;
+      }
+
+      // GET /api/overlays/latest
+      if (method === 'GET' && pathname === '/api/overlays/latest') {
+        const targetUrl = url.searchParams.get('url') ?? undefined;
+        const overlay = await overlayStore.getLatestOverlay({ url: targetUrl });
+        if (!overlay) {
+          sendJson(res, 404, { ok: false, error: 'No matching overlay found' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          overlay,
+          markdown: formatOverlaySummaryMarkdown(overlay),
+        });
+        return;
+      }
+
+      // GET /api/overlays
+      if (method === 'GET' && pathname === '/api/overlays') {
+        const targetUrl = url.searchParams.get('url') ?? undefined;
+        const limitRaw = url.searchParams.get('limit');
+        const limit =
+          limitRaw !== null && Number.isFinite(Number(limitRaw)) && Number(limitRaw) > 0
+            ? Math.floor(Number(limitRaw))
+            : undefined;
+        const overlays = await overlayStore.listOverlays({ url: targetUrl, limit });
+        sendJson(res, 200, { ok: true, overlays });
+        return;
+      }
+
+      // POST /api/overlays
+      if (method === 'POST' && pathname === '/api/overlays') {
+        const body = await readJsonBody(req);
+        const overlay = await overlayStore.saveOverlay(body);
+        broadcastOverlayEvent('overlay', { overlay });
+        sendJson(res, 201, {
+          ok: true,
+          overlay,
+          markdown: formatOverlaySummaryMarkdown(overlay),
+        });
+        return;
+      }
+
       // POST /api/staging
       if (method === 'POST' && pathname === '/api/staging') {
         const body = (await readJsonBody(req)) as { imageBase64?: unknown; label?: unknown };
@@ -508,6 +652,15 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
 
   const close = (): Promise<void> =>
     new Promise((resolve, reject) => {
+      clearInterval(sseKeepaliveTimer);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // Ignore already-closed SSE connections
+        }
+      }
+      sseClients.clear();
       if (!server.listening) {
         resolve();
         return;
@@ -522,6 +675,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
   return {
     server,
     store,
+    overlayStore,
     get port() {
       return activePort;
     },
