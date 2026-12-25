@@ -49,7 +49,8 @@ test('redactHtml drops typed and embedded values but keeps structure and labels'
 });
 
 test('redactText only touches strings that are credentials by format', () => {
-  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abc_DEF-123';
+  // Made up, and joined here so that secret scanners do not mistake it for a real token.
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0In0', 'abc_DEF-123'].join('.');
   assert.equal(redactText(`Bearer ${jwt} ok`), 'Bearer … ok');
   assert.equal(redactText('key sk-proj-abcdefgh12345678'), 'key …');
   assert.equal(redactText('AKIAIOSFODNN7EXAMPLE'), '…');
