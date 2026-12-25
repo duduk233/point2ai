@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  PENDING_ASSET_PATH,
   buildBatchSummary,
   clampRect,
   formatBatchListMarkdown,
   formatBatchMarkdown,
+  measureGap,
   normalizeRect,
+  resolveLocale,
   toDraftBatch,
   validateSubmitRequest,
   type AnnotationBatch,
@@ -193,13 +194,11 @@ test('formatBatchMarkdown renders image batches with visual-first index/crop ass
   assert.ok(md.indexOf('item-1.png') < md.indexOf('[10, 20, 50, 40]'));
   assert.ok(md.indexOf('item-2.png') < md.indexOf('(150, 50)'));
 
-  const preview = formatBatchMarkdown(batch, { draft: 'preview' });
-  assert.doesNotMatch(preview, /\/tmp\/p2a/);
-  assert.doesNotMatch(preview, /b_img/);
-  assert.match(preview, /（提交后自动生成）/);
-
-  const offline = formatBatchMarkdown(batch, { draft: 'offline' });
-  assert.doesNotMatch(offline, /\/tmp\/p2a/);
+  // Pasted text must not send the reader to files, ids or tools it cannot reach.
+  const text = formatBatchMarkdown(batch, { textOnly: true });
+  assert.doesNotMatch(text, /\/tmp\/p2a|b_img|索引图|item-N|局部切片|point2ai_get_image|resolve/);
+  assert.match(text, /若没有收到截图，请先向用户索取/);
+  assert.match(text, /`\[10, 20, 50, 40\]` px/);
 });
 
 test('validateSubmitRequest rejects empty items and formats image batch', () => {
@@ -215,7 +214,7 @@ test('validateSubmitRequest rejects empty items and formats image batch', () => 
   assert.equal(listMd, '暂无批注记录。');
 });
 
-test('toDraftBatch builds clean draft batches and resolves pending assets in preview mode', () => {
+test('toDraftBatch builds clean draft batches without any asset paths', () => {
   const imgDraft = toDraftBatch({
     mode: 'image',
     context: { source: 'file', sourceLabel: 'mockup.png', width: 400, height: 200 },
@@ -225,16 +224,9 @@ test('toDraftBatch builds clean draft batches and resolves pending assets in pre
       { shape: 'point', px: { x: 10, y: 10, w: 0, h: 0 }, note: '   ' },
     ],
   });
-  assert.equal(imgDraft.context.originalImagePath, PENDING_ASSET_PATH);
-  assert.equal(imgDraft.context.indexImagePath, PENDING_ASSET_PATH);
   assert.equal(imgDraft.items.length, 2);
-  assert.equal(imgDraft.items[0]?.target.cropPath, PENDING_ASSET_PATH);
-  assert.equal(imgDraft.items[1]?.target.cropPath, PENDING_ASSET_PATH);
-
-  const imgPreview = formatBatchMarkdown(imgDraft, { draft: 'preview' });
-  assert.doesNotMatch(imgPreview, new RegExp(PENDING_ASSET_PATH));
-  assert.match(imgPreview, /> 圆角改成 16px/);
-  assert.match(imgPreview, /（提交后自动生成）/);
+  assert.equal(imgDraft.items[0]?.target.cropPath, undefined);
+  assert.match(formatBatchMarkdown(imgDraft, { textOnly: true }), /> 圆角改成 16px/);
 
   const webNoShot = toDraftBatch({
     mode: 'web',
@@ -252,7 +244,6 @@ test('toDraftBatch builds clean draft batches and resolves pending assets in pre
         },
       },
     ],
-    attachScreenshot: false,
   });
   assert.equal(webNoShot.context.cleanScreenshotPath, undefined);
 });
@@ -320,7 +311,6 @@ test('web region selections and reference-only items validate and render cleanly
     mode: 'web',
     context: res.data.context,
     items: res.data.items,
-    attachScreenshot: false,
   });
   assert.equal(draft.items.length, 1);
   assert.equal(draft.items[0]?.note, '');
@@ -328,7 +318,7 @@ test('web region selections and reference-only items validate and render cleanly
   const summary = buildBatchSummary(draft);
   assert.deepEqual(summary.previewNotes, ['引用组件 ToolbarActions']);
 
-  const md = formatBatchMarkdown(draft, { draft: 'offline' });
+  const md = formatBatchMarkdown(draft, { textOnly: true });
   assert.match(md, /\*\*组件引用（无附加修改说明）：\*\*/);
   assert.doesNotMatch(md, /\*\*修改要求：\*\*/);
   assert.match(md, /框选范围: x 4, y 14, 宽 212, 高 52/);
@@ -368,7 +358,7 @@ test('image and web arrow move annotations validate empty notes and format displ
     })),
   });
   assert.equal(draft.items.length, 1);
-  const imgMd = formatBatchMarkdown(draft, { draft: 'preview' });
+  const imgMd = formatBatchMarkdown(draft, { textOnly: true });
   assert.match(imgMd, /`\(200, 150\) → \(500, 100\)` px · 位移 `Δx \+300, Δy -50` px/);
 
   const webRes = validateSubmitRequest({
@@ -394,8 +384,130 @@ test('image and web arrow move annotations validate empty notes and format displ
 
   const webMd = formatBatchMarkdown(
     toDraftBatch({ mode: 'web', context: webRes.data.context, items: webRes.data.items }),
-    { draft: 'offline' },
+    { textOnly: true },
   );
   assert.match(webMd, /`\(140, 56\) → \(420, 56\)` CSS px · 位移 `Δx \+280, Δy 0` CSS px/);
   assert.match(webMd, /`div\.header-right`/);
+});
+
+test('web targets carry container layout, sibling gaps and iframe/shadow scope into the prompt', () => {
+  const ref = (selector: string, x: number) => ({
+    selector,
+    breadcrumb: ['div.actions', selector],
+    tagName: 'button',
+    rect: { x, y: 40, w: 80, h: 32 },
+    outerHtmlSnippet: `<button>${selector}</button>`,
+  });
+  const res = validateSubmitRequest({
+    mode: 'web',
+    context: { url: 'http://localhost:3000/', title: 'App', viewport: { width: 1280, height: 800, dpr: 2 } },
+    items: [
+      {
+        note: '间距改成 16px',
+        target: {
+          kind: 'web',
+          ...ref('button.save', 100),
+          rect: { x: 100, y: 40, w: 168, h: 32 },
+          container: {
+            selector: 'div.actions',
+            tagName: 'DIV',
+            computedStyles: { display: 'flex', gap: '8px' },
+            sourceLocation: { file: 'src/Toolbar.tsx', line: 12, framework: 'react' },
+          },
+          references: [ref('button.save', 100), ref('button.cancel', 188)],
+        },
+      },
+      {
+        note: '换个颜色',
+        target: {
+          kind: 'web',
+          ...ref('button.pay', 10),
+          scope: [
+            { kind: 'iframe', selector: '#checkout', url: 'http://localhost:3000/checkout' },
+            { kind: 'shadow', selector: 'pay-form' },
+          ],
+          sourceLocation: { componentName: 'PayButton', framework: 'react' },
+        },
+      },
+    ],
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok || res.data.mode !== 'web') return;
+
+  const md = formatBatchMarkdown(
+    toDraftBatch({ mode: 'web', context: res.data.context, items: res.data.items }),
+    { textOnly: true },
+  );
+  assert.match(md, /共同父容器: `div\.actions` · `src\/Toolbar\.tsx:12`.*布局 `display: flex; gap: 8px`/);
+  assert.match(md, /当前相邻间距（CSS px）: 1→2 水平 8/);
+  assert.match(md, /iframe `#checkout` \(http:\/\/localhost:3000\/checkout\) → Shadow DOM `pay-form`/);
+  // A component name alone must not be dressed up as a file path.
+  assert.match(md, /源码线索: 组件 `PayButton` · react（未取得文件路径/);
+  assert.doesNotMatch(md, /<PayButton>/);
+});
+
+test('measureGap only reports boxes separated along a single axis', () => {
+  const a = { x: 0, y: 0, w: 50, h: 20 };
+  assert.deepEqual(measureGap(a, { x: 58, y: 4, w: 50, h: 20 }), { axis: 'x', px: 8 });
+  assert.deepEqual(measureGap({ x: 0, y: 32, w: 50, h: 20 }, a), { axis: 'y', px: 12 });
+  assert.equal(measureGap(a, { x: 10, y: 10, w: 50, h: 20 }), null);
+  assert.equal(measureGap(a, { x: 80, y: 80, w: 50, h: 20 }), null);
+});
+
+test('English prompts carry the same data and no Chinese text', () => {
+  const batch = {
+    ...toDraftBatch({
+      mode: 'web',
+      locale: 'en',
+      context: { url: 'http://localhost:3000/', title: 'App', viewport: { width: 1280, height: 800, dpr: 2 } },
+      items: [
+        {
+          note: 'Use a 16px gap',
+          target: {
+            kind: 'web',
+            selector: 'button.save',
+            breadcrumb: ['div.actions', 'button.save'],
+            tagName: 'button',
+            rect: { x: 100, y: 40, w: 80, h: 32 },
+            textPreview: 'Save',
+            computedStyles: { padding: '8px' },
+            attributes: { type: 'button' },
+            sourceLocation: { file: 'src/Save.tsx', line: 7, componentName: 'Save', framework: 'react' as const },
+            container: { selector: 'div.actions', tagName: 'div', computedStyles: { gap: '8px' } },
+            scope: [{ kind: 'iframe' as const, selector: '#f', url: 'http://localhost:3000/f' }],
+            move: { from: { x: 0, y: 0 }, to: { x: 40, y: -10 } },
+            outerHtmlSnippet: '<button>Save</button>',
+          },
+        },
+      ],
+    }),
+    id: 'b_1',
+  };
+  const md = formatBatchMarkdown(batch);
+  assert.doesNotMatch(md, /[\u3000-\u9fff\uff00-\uffef]/);
+  assert.match(md, /Source hint: `src\/Save\.tsx:7` · component `Save` · react/);
+  assert.match(md, /\(right 40 CSS px, up 10 CSS px\)/);
+  assert.match(md, /point2ai resolve b_1/);
+
+  const image = toDraftBatch({
+    mode: 'image',
+    locale: 'en',
+    context: { source: 'paste', width: 400, height: 200 },
+    items: [
+      { shape: 'box', px: { x: 20, y: 40, w: 100, h: 50 }, note: 'Rounder' },
+      { shape: 'arrow', px: { x: 0, y: 0, w: 1, h: 1 }, arrow: { from: { x: 1, y: 1 }, to: { x: 9, y: 1 } }, note: '' },
+    ],
+  });
+  assert.doesNotMatch(formatBatchMarkdown(image), /[\u3000-\u9fff\uff00-\uffef]/);
+  assert.doesNotMatch(formatBatchMarkdown(image, { textOnly: true }), /[\u3000-\u9fff\uff00-\uffef]/);
+  assert.doesNotMatch(buildBatchSummary(image).previewNotes.join(), /[\u4e00-\u9fff]/);
+});
+
+test('resolveLocale understands browser tags, POSIX values and Accept-Language', () => {
+  for (const tag of ['zh', 'zh-CN', 'zh_TW.UTF-8', 'zh-CN,zh;q=0.9,en;q=0.8']) {
+    assert.equal(resolveLocale(tag), 'zh', tag);
+  }
+  for (const tag of ['en-US', 'C.UTF-8', 'fr,zh;q=0.5', 'zhx', '', undefined, null]) {
+    assert.equal(resolveLocale(tag), 'en', String(tag));
+  }
 });

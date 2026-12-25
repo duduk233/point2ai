@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 export interface ViewportRectLike {
   left: number;
   top: number;
@@ -11,9 +13,6 @@ export interface Point2D {
   x: number;
   y: number;
 }
-
-export const RESTRICTED_PAGE_GUIDANCE =
-  '当前系统页面不支持脚本拾取，请切换到普通网页或使用「图像批注」';
 
 export function isMacOs(platformOrUa?: string): boolean {
   const source =
@@ -71,16 +70,16 @@ export function isRestrictedPageUrl(url: string | undefined): boolean {
 
 export function formatToggleError(rawError: string, tabUrl?: string): string {
   if (isRestrictedPageUrl(tabUrl)) {
-    return RESTRICTED_PAGE_GUIDANCE;
+    return t.restrictedPage;
   }
   if (
     /cannot access|extensions gallery|chrome:\/\/|edge:\/\/|about:|devtools:|cannot be scripted|missing host permission|chrome-extension:\/\/|pdf/i.test(
       rawError,
     )
   ) {
-    return RESTRICTED_PAGE_GUIDANCE;
+    return t.restrictedPage;
   }
-  return rawError.trim() || '无法在当前标签页启动拾取器';
+  return rawError.trim() || t.pickerFailed;
 }
 
 export function isRectOutsideViewport(

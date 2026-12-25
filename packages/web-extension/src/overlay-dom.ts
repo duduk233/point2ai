@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { CONTENT_STYLES } from './styles.js';
 
 export const HOST_ID = 'point2ai-shadow-host';
@@ -36,6 +37,8 @@ export interface OverlayDomRefs {
   listToggleBtnEl: HTMLButtonElement | null;
   listDropdownEl: HTMLDivElement | null;
   listItemsEl: HTMLDivElement | null;
+  restoreBtnEl: HTMLButtonElement | null;
+  previewSubEl: HTMLDivElement | null;
   screenshotCheckboxEl: HTMLInputElement | null;
   clearBtnEl: HTMLButtonElement | null;
   hudClearBtnEl: HTMLButtonElement | null;
@@ -89,6 +92,8 @@ export function createEmptyOverlayRefs(): OverlayDomRefs {
     listToggleBtnEl: null,
     listDropdownEl: null,
     listItemsEl: null,
+    restoreBtnEl: null,
+    previewSubEl: null,
     screenshotCheckboxEl: null,
     clearBtnEl: null,
     hudClearBtnEl: null,
@@ -133,72 +138,73 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
     <svg class="p2a-drag-arrow" aria-hidden="true"></svg>
     <div class="p2a-drag-pill"></div>
     <div class="p2a-items-layer"></div>
-    <div class="p2a-popover" role="dialog" aria-label="point2ai 批注">
+    <div class="p2a-popover" role="dialog" aria-label="${t.popoverLabel}">
       <div class="p2a-popover-header">
         <span class="p2a-badge"></span>
         <span class="p2a-chip"></span>
-        <button type="button" class="p2a-parent-btn" data-action="step-parent" title="选中外层父组件" hidden>↑ 父级</button>
+        <button type="button" class="p2a-parent-btn" data-action="step-parent" title="${t.parentTitle}" hidden>${t.parent}</button>
       </div>
       <div class="p2a-ref-chips" hidden></div>
       <div class="p2a-source-line" style="display:none"></div>
-      <textarea class="p2a-textarea" placeholder="输入修改要求（Enter 确认并收起；也可留空直接按 Enter 仅引用组件）…"></textarea>
+      <textarea class="p2a-textarea" placeholder="${t.notePlaceholder}"></textarea>
       <div class="p2a-popover-actions">
-        <button type="button" class="p2a-btn p2a-btn-danger" data-action="delete">删除</button>
+        <button type="button" class="p2a-btn p2a-btn-danger" data-action="delete">${t.delete}</button>
         <div class="p2a-popover-actions-right">
-          <button type="button" class="p2a-btn p2a-btn-text" data-action="cancel">取消</button>
-          <button type="button" class="p2a-btn p2a-btn-primary" data-action="confirm">仅引用 (Enter)</button>
+          <button type="button" class="p2a-btn p2a-btn-text" data-action="cancel">${t.cancel}</button>
+          <button type="button" class="p2a-btn p2a-btn-primary" data-action="confirm">${t.confirmReference}</button>
         </div>
       </div>
     </div>
-    <div class="p2a-list-dropdown" hidden role="region" aria-label="批注清单">
+    <div class="p2a-list-dropdown" hidden role="region" aria-label="${t.listLabel}">
       <div class="p2a-list-head">
-        <span>已添加批注（点击条目可重新展开编辑）</span>
-        <button type="button" class="p2a-btn p2a-btn-danger" data-action="clear">清空全部</button>
+        <span>${t.listHint}</span>
+        <button type="button" class="p2a-btn p2a-btn-danger" data-action="clear">${t.clearAll}</button>
       </div>
       <div class="p2a-list-items"></div>
     </div>
-    <div class="p2a-hud" role="toolbar" aria-label="point2ai 工具栏">
-      <span class="p2a-hud-drag" title="拖拽移动工具栏">
+    <div class="p2a-hud" role="toolbar" aria-label="${t.toolbarLabel}">
+      <span class="p2a-hud-drag" title="${t.dragToolbar}">
         <span class="p2a-hud-dot"></span>
         <span class="p2a-hud-grip" aria-hidden="true">⋮⋮</span>
       </span>
-      <div class="p2a-seg-group" role="group" aria-label="拾取模式">
-        <button type="button" class="p2a-seg-btn is-active" data-mode="box" title="框选区域或点击元素 (B)">框选 <kbd>B</kbd></button>
-        <button type="button" class="p2a-seg-btn" data-mode="arrow" title="从元素按住拖箭头至新位置 (A)">箭头 <kbd>A</kbd></button>
-        <button type="button" class="p2a-seg-btn" data-mode="element" title="点击页面元素 (P)">点选 <kbd>P</kbd></button>
+      <div class="p2a-seg-group" role="group" aria-label="${t.modeLabel}">
+        <button type="button" class="p2a-seg-btn is-active" data-mode="box" title="${t.modeBoxTitle}">${t.modeBox} <kbd>B</kbd></button>
+        <button type="button" class="p2a-seg-btn" data-mode="arrow" title="${t.modeArrowTitle}">${t.modeArrow} <kbd>A</kbd></button>
+        <button type="button" class="p2a-seg-btn" data-mode="element" title="${t.modeElementTitle}">${t.modeElement} <kbd>P</kbd></button>
       </div>
+      <button type="button" class="p2a-btn p2a-btn-text" data-action="restore" title="${t.restoreTitle}" hidden></button>
       <div class="p2a-hud-progressive" hidden>
         <span class="p2a-divider"></span>
-        <button type="button" class="p2a-hud-list-btn" data-action="toggle-list" aria-expanded="false">已标 0 条 ▾</button>
+        <button type="button" class="p2a-hud-list-btn" data-action="toggle-list" aria-expanded="false">${t.itemCount(0)}</button>
         <div class="p2a-hud-actions">
-          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview" disabled>预览</button>
-          <button type="button" class="p2a-btn p2a-btn-primary" data-action="submit" disabled>提交 (${submitShortcutLabel})</button>
-          <button type="button" class="p2a-btn p2a-btn-icon" data-action="toggle-more" aria-expanded="false" title="更多操作（附带原图 / 复制 / 清空）">···</button>
+          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview" disabled>${t.preview}</button>
+          <button type="button" class="p2a-btn p2a-btn-primary" data-action="submit" disabled>${t.submit} (${submitShortcutLabel})</button>
+          <button type="button" class="p2a-btn p2a-btn-icon" data-action="toggle-more" aria-expanded="false" title="${t.more}">···</button>
         </div>
       </div>
       <span class="p2a-divider"></span>
-      <button type="button" class="p2a-btn p2a-btn-icon p2a-btn-exit" data-action="exit" title="退出批注 (Esc / 双击 Esc 立即退出)">✕</button>
+      <button type="button" class="p2a-btn p2a-btn-icon p2a-btn-exit" data-action="exit" title="${t.exitTitle}">✕</button>
     </div>
-    <div class="p2a-more-menu" hidden role="menu" aria-label="更多批注操作">
-      <label class="p2a-more-check" title="提交至本地 Hub 时同步保存无涂鸦页面原图">
+    <div class="p2a-more-menu" hidden role="menu" aria-label="${t.moreLabel}">
+      <label class="p2a-more-check" title="${t.screenshotTitle}">
         <input type="checkbox" checked data-action="toggle-screenshot" />
-        <span>提交时附带无涂鸦原图</span>
+        <span>${t.attachScreenshot}</span>
       </label>
       <div class="p2a-more-sep"></div>
-      <button type="button" class="p2a-more-item" data-action="copy" disabled>复制结构化提示词</button>
-      <button type="button" class="p2a-more-item is-danger" data-action="hud-clear" disabled>清空全部批注</button>
-      <div class="p2a-more-hint">按住 Space 透视原页 · 双击 Esc 立即退出</div>
+      <button type="button" class="p2a-more-item" data-action="copy" disabled>${t.copyAndContinue}</button>
+      <button type="button" class="p2a-more-item is-danger" data-action="hud-clear" disabled>${t.clearAnnotations}</button>
+      <div class="p2a-more-hint">${t.moreHint}</div>
     </div>
-    <div class="p2a-preview-backdrop" hidden role="dialog" aria-modal="true" aria-label="预览发给 AI 的提示词">
+    <div class="p2a-preview-backdrop" hidden role="dialog" aria-modal="true" aria-label="${t.previewTitle}">
       <div class="p2a-preview-card">
         <div class="p2a-preview-head">
           <div>
-            <h3 class="p2a-preview-title">预览发给 AI 的提示词</h3>
-            <div class="p2a-preview-sub">定位标识与纯文本指令已解耦 · 支持提交前直接复制或逐条核对</div>
+            <h3 class="p2a-preview-title">${t.previewTitle}</h3>
+            <div class="p2a-preview-sub"></div>
           </div>
           <div class="p2a-preview-tabs">
-            <button type="button" class="p2a-preview-tab is-active" data-preview-tab="prompt">AI 提示词</button>
-            <button type="button" class="p2a-preview-tab" data-preview-tab="summary">批注核对</button>
+            <button type="button" class="p2a-preview-tab is-active" data-preview-tab="prompt">${t.tabPrompt}</button>
+            <button type="button" class="p2a-preview-tab" data-preview-tab="summary">${t.tabSummary}</button>
           </div>
         </div>
         <div class="p2a-preview-body">
@@ -206,9 +212,9 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
           <div class="p2a-preview-summary" hidden></div>
         </div>
         <div class="p2a-preview-footer">
-          <button type="button" class="p2a-btn p2a-btn-text" data-action="preview-back">返回继续标</button>
-          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview-copy">复制提示词</button>
-          <button type="button" class="p2a-btn p2a-btn-primary" data-action="preview-submit">提交 (${submitShortcutLabel})</button>
+          <button type="button" class="p2a-btn p2a-btn-text" data-action="preview-back">${t.back}</button>
+          <button type="button" class="p2a-btn p2a-btn-tonal" data-action="preview-copy">${t.copyPrompt}</button>
+          <button type="button" class="p2a-btn p2a-btn-primary" data-action="preview-submit">${t.submit} (${submitShortcutLabel})</button>
         </div>
       </div>
     </div>
@@ -252,6 +258,8 @@ export function createOverlayHost(submitShortcutLabel: string): OverlayDomRefs {
     listToggleBtnEl: root.querySelector('[data-action="toggle-list"]'),
     listDropdownEl: root.querySelector('.p2a-list-dropdown'),
     listItemsEl: root.querySelector('.p2a-list-items'),
+    restoreBtnEl: root.querySelector('[data-action="restore"]'),
+    previewSubEl: root.querySelector('.p2a-preview-sub'),
     screenshotCheckboxEl: root.querySelector('[data-action="toggle-screenshot"]'),
     clearBtnEl: root.querySelector('[data-action="clear"]'),
     hudClearBtnEl: root.querySelector('[data-action="hud-clear"]'),

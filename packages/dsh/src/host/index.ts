@@ -14,10 +14,13 @@ import {
   createHubServer,
   isHubHealthy,
   readJsonBody,
+  rejectCrossSiteRequest,
   resolveHubConfig,
+  safeDecodeParam,
   sendJson,
   serveBatchAssetFile,
   type HubServerInstance,
+  tr,
 } from '@point2ai/hub';
 import {
   formatBatchMarkdown,
@@ -92,20 +95,20 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
     defineTool<{ mode?: AnnotationMode; onlyOpen?: boolean; includeJson?: boolean }, unknown>({
       name: 'point2ai_get_latest',
       description:
-        '获取用户通过 point2ai（浏览器扩展或桌面截图画布）提交的最新 UI 批注。返回纯文本优先的结构化 Markdown（包含精准 CSS 选择器/源码线索或像素坐标、干净原图与切片路径）。默认非破坏性只读。',
+        tr('获取用户通过 point2ai（浏览器扩展或桌面截图画布）提交的最新待处理 UI 批注。返回纯文本优先的结构化 Markdown（包含精准 CSS 选择器/源码线索或像素坐标、干净原图与切片路径）。默认非破坏性只读。', 'Get the latest open UI annotations the user submitted through point2ai (browser extension or screenshot canvas). Returns structured Markdown with CSS selectors and source hints or pixel coordinates, plus paths to the unmarked original and crops. Read-only.'),
       parameters: {
         mode: {
           type: 'string',
           enum: ['web', 'image'],
-          description: '可选按模式过滤：web（网页元素）或 image（桌面/静态图框选）。',
+          description: tr('可选按模式过滤：web（网页元素）或 image（桌面/静态图框选）。', 'Optional filter: web (page elements) or image (screenshots).'),
         },
         onlyOpen: {
           type: 'boolean',
-          description: '为 true 时只返回尚未标记为 resolved 的最新批注。',
+          description: tr('默认为 true：只返回尚未标记为 resolved 的最新批注。传 false 可回看已完成的批次。', 'Defaults to true: only batches not yet resolved. Pass false to look back at finished ones.'),
         },
         includeJson: {
           type: 'boolean',
-          description: '为 true 时额外附带原始 JSON 结构。',
+          description: tr('为 true 时额外附带原始 JSON 结构。', 'Also return the raw JSON.'),
         },
       },
       output: {
@@ -139,21 +142,21 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
   ctx.tools.register(
     defineTool<{ limit?: number; status?: BatchStatus; mode?: AnnotationMode }, unknown>({
       name: 'point2ai_list_batches',
-      description: '列出最近的 point2ai UI 批注批次摘要列表（支持按状态和模式过滤）。',
+      description: tr('列出最近的 point2ai UI 批注批次摘要列表（支持按状态和模式过滤）。', 'List recent point2ai annotation batches, optionally filtered by status and mode.'),
       parameters: {
         limit: {
           type: 'integer',
-          description: '返回最大条数，默认 10，最多 50。',
+          description: tr('返回最大条数，默认 10，最多 50。', 'Maximum number of batches. Defaults to 10, at most 50.'),
         },
         status: {
           type: 'string',
           enum: ['open', 'resolved'],
-          description: '按处理状态过滤：open 或 resolved。',
+          description: tr('按处理状态过滤：open 或 resolved。', 'Filter by status: open or resolved.'),
         },
         mode: {
           type: 'string',
           enum: ['web', 'image'],
-          description: '按来源模式过滤：web 或 image。',
+          description: tr('按来源模式过滤：web 或 image。', 'Filter by mode: web or image.'),
         },
       },
       output: {
@@ -188,16 +191,16 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
   ctx.tools.register(
     defineTool<{ id: string; includeJson?: boolean }, unknown>({
       name: 'point2ai_get_batch',
-      description: '按批注批次 ID 读取完整的 point2ai 批注详情与定位信息。',
+      description: tr('按批注批次 ID 读取完整的 point2ai 批注详情与定位信息。', 'Read one point2ai annotation batch in full by its ID.'),
       parameters: {
         id: {
           type: 'string',
           required: true,
-          description: '批注批次 ID（例如 b_20261210_102756_ab12）。',
+          description: tr('批注批次 ID（例如 b_20261210_102756_ab12）。', 'Batch ID, for example b_20261210_102756_ab12.'),
         },
         includeJson: {
           type: 'boolean',
-          description: '为 true 时额外返回完整 JSON。',
+          description: tr('为 true 时额外返回完整 JSON。', 'Also return the full JSON.'),
         },
       },
       output: {
@@ -229,15 +232,15 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
   ctx.tools.register(
     defineTool<{ id?: string; resolvedBy?: string }, unknown>({
       name: 'point2ai_resolve_batch',
-      description: '在完成界面修改后，将指定（或最新待处理）的 point2ai 批注批次标记为 resolved。',
+      description: tr('在完成界面修改后，将指定（或最新待处理）的 point2ai 批注批次标记为 resolved。', 'After finishing the UI change, mark the given (or latest open) point2ai batch as resolved.'),
       parameters: {
         id: {
           type: 'string',
-          description: '可选批次 ID；省略时默认标记最新一条未处理的批注。',
+          description: tr('可选批次 ID；省略时默认标记最新一条未处理的批注。', 'Optional batch ID. Defaults to the latest open batch.'),
         },
         resolvedBy: {
           type: 'string',
-          description: '可选处理方标识，默认为 deepseek-harness。',
+          description: tr('可选处理方标识，默认为 deepseek-harness。', 'Optional name of who resolved it. Defaults to deepseek-harness.'),
         },
       },
       output: {
@@ -260,14 +263,14 @@ export function registerPoint2aiTools(ctx: Context, store: BatchStore): void {
           resolvedBy: args.resolvedBy || 'deepseek-harness',
         });
         if (!result.batch) {
-          return { ok: true, resolved: false, message: '当前没有可标记为已处理的批注批次。' };
+          return { ok: true, resolved: false, message: tr('当前没有可标记为已处理的批注批次。', 'There is no open batch to resolve.') };
         }
         return {
           ok: true,
           resolved: true,
           id: result.batch.id,
           status: result.batch.status,
-          message: `已将批注批次 ${result.batch.id} 标记为 resolved。`,
+          message: tr(`已将批注批次 ${result.batch.id} 标记为 resolved。`, `Batch ${result.batch.id} is now resolved.`),
         };
       },
     }),
@@ -284,6 +287,13 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
   const { store, hubPort, noClipboard = false } = options;
 
   return async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // The host only fences its own /api channel; plugin prefix routes arrive unchecked.
+    const rejection = rejectCrossSiteRequest(req);
+    if (rejection) {
+      sendJson(res, rejection.statusCode, { ok: false, error: rejection.error }, { noStore: true });
+      return;
+    }
+
     const method = req.method ?? 'GET';
     const rawUrl = req.url ?? '/';
     if (rawUrl.includes('..')) {
@@ -369,8 +379,8 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
       // GET /point2ai/api/batches/:id
       const getBatchMatch = relPath.match(/^\/batches\/([^/]+)$/);
       if (method === 'GET' && getBatchMatch?.[1]) {
-        const id = decodeURIComponent(getBatchMatch[1]);
-        if (!SAFE_ID_RE.test(id)) {
+        const id = safeDecodeParam(getBatchMatch[1]);
+        if (!id || !SAFE_ID_RE.test(id)) {
           sendJson(res, 400, { ok: false, error: 'Invalid batch ID' }, { noStore: true });
           return;
         }
@@ -396,8 +406,8 @@ export function createDshHandler(options: CreateDshHandlerOptions) {
       // POST /point2ai/api/batches/:id/resolve
       const resolveMatch = relPath.match(/^\/batches\/([^/]+)\/resolve$/);
       if (method === 'POST' && resolveMatch?.[1]) {
-        const id = decodeURIComponent(resolveMatch[1]);
-        if (!SAFE_ID_RE.test(id)) {
+        const id = safeDecodeParam(resolveMatch[1]);
+        if (!id || !SAFE_ID_RE.test(id)) {
           sendJson(res, 400, { ok: false, error: 'Invalid batch ID' }, { noStore: true });
           return;
         }

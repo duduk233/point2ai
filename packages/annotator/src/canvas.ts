@@ -21,6 +21,7 @@ import {
   type ArrowPx,
   type ImageShape,
   type ImageSourceKind,
+  type Locale,
   type Point2D,
   type RectPx,
   type ResizeHandle,
@@ -28,12 +29,14 @@ import {
   type ViewportTransform,
 } from '@point2ai/protocol';
 
+import { tr, uiLocale } from './i18n.ts';
 import {
   renderAnnotatedImageFromUrl,
   type AnnotatedImageResult,
   type ImageDeliveryMode,
 } from './annotated-image.ts';
 
+export { tr, uiLocale } from './i18n.ts';
 export {
   renderAnnotatedImageFromUrl,
   type AnnotatedImageResult,
@@ -193,6 +196,7 @@ export function buildLiveImagePreviewMarkdown(
     sourceLabel?: string;
     width: number;
     height: number;
+    locale?: Locale;
   },
   items: readonly ImageAnnotationDraft[],
 ): string {
@@ -203,6 +207,7 @@ export function buildLiveImagePreviewMarkdown(
 
   const batch = toDraftBatch({
     mode: 'image',
+    locale: meta.locale ?? uiLocale,
     context: {
       source: meta.source ?? 'file',
       sourceLabel: meta.sourceLabel || 'image.png',
@@ -212,7 +217,7 @@ export function buildLiveImagePreviewMarkdown(
     items: validItems,
   });
 
-  return formatBatchMarkdown(batch, { draft: 'preview' });
+  return formatBatchMarkdown(batch, { textOnly: true });
 }
 
 export async function extractCleanPngBase64(
@@ -243,7 +248,7 @@ export async function extractCleanPngBase64(
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('无法创建画布上下文');
+    if (!ctx) throw new Error(tr('无法创建画布上下文', 'Could not create a canvas context'));
     ctx.drawImage(source, 0, 0, w, h);
     const dataUrl = canvas.toDataURL('image/png');
     return dataUrl.slice('data:image/png;base64,'.length);
@@ -253,7 +258,7 @@ export async function extractCleanPngBase64(
     return { base64: canvasToBase64(img, width, height), width, height };
   } catch {
     const res = await fetch(src);
-    if (!res.ok) throw new Error(`读取图片失败 (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(tr(`读取图片失败 (HTTP ${res.status})`, `Could not read the image (HTTP ${res.status})`));
     const blob = await res.blob();
     const bitmap = await createImageBitmap(blob);
     try {
@@ -345,7 +350,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     if (!options.embedded) {
       this.root.setAttribute('role', 'dialog');
       this.root.setAttribute('aria-modal', 'true');
-      this.root.setAttribute('aria-label', 'point2ai 图片原地批注');
+      this.root.setAttribute('aria-label', tr('point2ai 图片原地批注', 'point2ai image annotator'));
     }
 
     // Floating Google M3 Pill Islands Bar
@@ -382,7 +387,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     const cleanBadge = document.createElement('span');
     cleanBadge.className = 'p2a-lb-pill is-clean';
-    cleanBadge.textContent = '原图零涂鸦';
+    cleanBadge.textContent = tr('原图零涂鸦', 'Original untouched');
 
     leftIsland.append(this.metaBadge, cleanBadge);
 
@@ -395,22 +400,22 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.boxBtn = document.createElement('button');
     this.boxBtn.type = 'button';
     this.boxBtn.className = `p2a-lb-seg-btn${this.tool === 'box' ? ' is-active' : ''}`;
-    this.boxBtn.textContent = '框选';
-    this.boxBtn.title = '框选区域 (B)';
+    this.boxBtn.textContent = tr('框选', 'Area');
+    this.boxBtn.title = tr('框选区域 (B)', 'Drag over an area (B)');
     this.boxBtn.addEventListener('click', () => this.setTool('box'));
 
     this.arrowBtn = document.createElement('button');
     this.arrowBtn.type = 'button';
     this.arrowBtn.className = `p2a-lb-seg-btn${this.tool === 'arrow' ? ' is-active' : ''}`;
-    this.arrowBtn.textContent = '箭头';
-    this.arrowBtn.title = '拖拽画箭头调整元素位置 (A)';
+    this.arrowBtn.textContent = tr('箭头', 'Arrow');
+    this.arrowBtn.title = tr('拖拽画箭头调整元素位置 (A)', 'Drag an arrow to move an element (A)');
     this.arrowBtn.addEventListener('click', () => this.setTool('arrow'));
 
     this.pointBtn = document.createElement('button');
     this.pointBtn.type = 'button';
     this.pointBtn.className = `p2a-lb-seg-btn${this.tool === 'point' ? ' is-active' : ''}`;
-    this.pointBtn.textContent = '点选';
-    this.pointBtn.title = '点选坐标 (P)';
+    this.pointBtn.textContent = tr('点选', 'Point');
+    this.pointBtn.title = tr('点选坐标 (P)', 'Click a position (P)');
     this.pointBtn.addEventListener('click', () => this.setTool('point'));
     seg.append(this.boxBtn, this.arrowBtn, this.pointBtn);
 
@@ -418,21 +423,21 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     zoomOut.type = 'button';
     zoomOut.className = 'p2a-dsh-btn p2a-lb-icon-btn';
     zoomOut.textContent = '−';
-    zoomOut.title = '缩小';
+    zoomOut.title = tr('缩小', 'Zoom out');
     zoomOut.addEventListener('click', () => this.zoomBy(0.8));
 
     this.zoomBadge = document.createElement('button');
     this.zoomBadge.type = 'button';
     this.zoomBadge.className = 'p2a-dsh-btn';
     this.zoomBadge.textContent = '100%';
-    this.zoomBadge.title = '点击适应窗口';
+    this.zoomBadge.title = tr('点击适应窗口', 'Fit to window');
     this.zoomBadge.addEventListener('click', () => this.fitToViewport());
 
     const zoomIn = document.createElement('button');
     zoomIn.type = 'button';
     zoomIn.className = 'p2a-dsh-btn p2a-lb-icon-btn';
     zoomIn.textContent = '+';
-    zoomIn.title = '放大';
+    zoomIn.title = tr('放大', 'Zoom in');
     zoomIn.addEventListener('click', () => this.zoomBy(1.25));
 
     const listAnchor = document.createElement('div');
@@ -441,7 +446,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.listToggleBtn.type = 'button';
     this.listToggleBtn.className = 'p2a-dsh-btn';
     this.listToggleBtn.setAttribute('aria-expanded', 'false');
-    this.listToggleBtn.textContent = '已标 0 条 ▾';
+    this.listToggleBtn.textContent = tr('已标 0 条 ▾', '0 marked ▾');
     this.listToggleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleListDropdown();
@@ -457,7 +462,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.btnUndo = document.createElement('button');
     this.btnUndo.type = 'button';
     this.btnUndo.className = 'p2a-dsh-btn';
-    this.btnUndo.textContent = '撤销';
+    this.btnUndo.textContent = tr('撤销', 'Undo');
     this.btnUndo.disabled = true;
     this.btnUndo.addEventListener('click', () => this.undo());
 
@@ -474,13 +479,13 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       const imgBtn = document.createElement('button');
       imgBtn.type = 'button';
       imgBtn.className = `p2a-lb-seg-btn${this.deliveryMode === 'annotated-image' ? ' is-active' : ''}`;
-      imgBtn.textContent = '标注文图';
+      imgBtn.textContent = tr('标注文图', 'Marked image');
       imgBtn.addEventListener('click', () => this.setDeliveryMode('annotated-image'));
 
       const textBtn = document.createElement('button');
       textBtn.type = 'button';
       textBtn.className = `p2a-lb-seg-btn${this.deliveryMode === 'structured-text' ? ' is-active' : ''}`;
-      textBtn.textContent = '文本提示词';
+      textBtn.textContent = tr('文本提示词', 'Text prompt');
       textBtn.addEventListener('click', () => this.setDeliveryMode('structured-text'));
 
       deliverySeg.append(imgBtn, textBtn);
@@ -492,15 +497,15 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.btnPreview = document.createElement('button');
     this.btnPreview.type = 'button';
     this.btnPreview.className = 'p2a-dsh-btn p2a-dsh-btn-tonal';
-    this.btnPreview.textContent = '预览提示词';
+    this.btnPreview.textContent = tr('预览提示词', 'Preview');
     this.btnPreview.disabled = true;
     this.btnPreview.addEventListener('click', () => this.openPreviewDialog());
 
     this.btnCopy = document.createElement('button');
     this.btnCopy.type = 'button';
     this.btnCopy.className = 'p2a-dsh-btn';
-    this.btnCopy.textContent = '复制';
-    this.btnCopy.title = '直接复制当前提示词到剪贴板';
+    this.btnCopy.textContent = tr('复制', 'Copy');
+    this.btnCopy.title = tr('直接复制当前提示词到剪贴板', 'Copy the prompt to the clipboard');
     this.btnCopy.disabled = true;
     this.btnCopy.addEventListener('click', () => void this.copyLivePrompt());
 
@@ -563,7 +568,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.popoverTextarea = document.createElement('textarea');
     this.popoverTextarea.className = 'p2a-lb-textarea';
     this.popoverTextarea.rows = 3;
-    this.popoverTextarea.placeholder = '输入需要修改的样式、布局或文案指令…';
+    this.popoverTextarea.placeholder = tr('输入需要修改的样式、布局或文案指令…', 'Describe the change to style, layout or copy…');
     this.popoverTextarea.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.isComposing) return;
@@ -589,21 +594,21 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     popFooter.className = 'p2a-lb-pop-footer';
     const popHint = document.createElement('span');
     popHint.className = 'p2a-lb-pop-hint';
-    popHint.textContent = 'Enter 确认并收起 · Esc 取消';
+    popHint.textContent = tr('Enter 确认并收起 · Esc 取消', 'Enter to confirm · Esc to cancel');
 
     const popActions = document.createElement('div');
     popActions.className = 'p2a-lb-pop-actions';
     const popDel = document.createElement('button');
     popDel.type = 'button';
     popDel.className = 'p2a-lb-del';
-    popDel.textContent = '删除';
+    popDel.textContent = tr('删除', 'Delete');
     popDel.addEventListener('click', () => this.deleteOpenItem());
 
     const popConfirm = document.createElement('button');
     popConfirm.type = 'button';
     popConfirm.className = 'p2a-dsh-btn p2a-dsh-btn-primary';
     popConfirm.style.height = '28px';
-    popConfirm.textContent = '确认';
+    popConfirm.textContent = tr('确认', 'Confirm');
     popConfirm.addEventListener('click', () => this.confirmPopover());
 
     popActions.append(popDel, popConfirm);
@@ -612,7 +617,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
 
     this.hintsEl = document.createElement('div');
     this.hintsEl.className = 'p2a-lb-hints';
-    this.hintsEl.textContent = '拖拽框选 (B) · 拖箭头移位置 (A) · 点选 (P) · Space+拖拽平移';
+    this.hintsEl.textContent = tr('拖拽框选 (B) · 拖箭头移位置 (A) · 点选 (P) · Space+拖拽平移', 'Drag an area (B) · Drag an arrow to move (A) · Click a point (P) · Space+drag to pan');
 
     this.snackbar = document.createElement('div');
     this.snackbar.className = 'p2a-lb-snackbar';
@@ -632,17 +637,17 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     previewCard.className = 'p2a-lb-preview-card';
     previewCard.setAttribute('role', 'dialog');
     previewCard.setAttribute('aria-modal', 'true');
-    previewCard.setAttribute('aria-label', '预览 AI 提示词');
+    previewCard.setAttribute('aria-label', tr('预览 AI 提示词', 'Prompt preview'));
 
     const prevHead = document.createElement('div');
     prevHead.className = 'p2a-dsh-header';
     const prevTitleWrap = document.createElement('div');
     const prevTitle = document.createElement('h3');
     prevTitle.className = 'p2a-dsh-title';
-    prevTitle.textContent = '预览发给 AI 的提示词';
+    prevTitle.textContent = tr('预览发给 AI 的提示词', 'Prompt preview');
     const prevSub = document.createElement('div');
     prevSub.className = 'p2a-dsh-subtitle';
-    prevSub.textContent = '定位坐标与纯文本指令已解耦，原图保持 100% 干净';
+    prevSub.textContent = tr('复制得到的就是下面的文字；提交时会另外附上图片', 'Copy gives you exactly this text. Submit also attaches the images');
     prevTitleWrap.append(prevTitle, prevSub);
 
     const prevSeg = document.createElement('div');
@@ -650,13 +655,13 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.previewTabPrompt = document.createElement('button');
     this.previewTabPrompt.type = 'button';
     this.previewTabPrompt.className = 'p2a-lb-seg-btn is-active';
-    this.previewTabPrompt.textContent = 'AI 提示词';
+    this.previewTabPrompt.textContent = tr('AI 提示词', 'Prompt');
     this.previewTabPrompt.addEventListener('click', () => this.switchPreviewTab('prompt'));
 
     this.previewTabSummary = document.createElement('button');
     this.previewTabSummary.type = 'button';
     this.previewTabSummary.className = 'p2a-lb-seg-btn';
-    this.previewTabSummary.textContent = '批注核对';
+    this.previewTabSummary.textContent = tr('批注核对', 'Annotations');
     this.previewTabSummary.addEventListener('click', () => this.switchPreviewTab('summary'));
     prevSeg.append(this.previewTabPrompt, this.previewTabSummary);
 
@@ -676,13 +681,13 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     const prevBack = document.createElement('button');
     prevBack.type = 'button';
     prevBack.className = 'p2a-dsh-btn';
-    prevBack.textContent = '继续标注';
+    prevBack.textContent = tr('继续标注', 'Keep annotating');
     prevBack.addEventListener('click', () => this.closePreviewDialog());
 
     const prevCopy = document.createElement('button');
     prevCopy.type = 'button';
     prevCopy.className = 'p2a-dsh-btn';
-    prevCopy.textContent = '复制提示词';
+    prevCopy.textContent = tr('复制提示词', 'Copy prompt');
     prevCopy.addEventListener('click', () => void this.copyLivePrompt());
 
     prevFooter.append(prevBack, prevCopy);
@@ -707,9 +712,8 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       this.overlayLayer,
       this.popover,
       this.hintsEl,
-      this.snackbar,
     );
-    this.root.append(topDock, this.viewport, this.previewBackdrop);
+    this.root.append(topDock, this.viewport, this.previewBackdrop, this.snackbar);
     (options.container ?? document.body).appendChild(this.root);
 
     this.updateActionsState();
@@ -1066,7 +1070,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
           count > 0 ? `${action.label} (${count}) ${SUBMIT_SHORTCUT}` : `${action.label} (${SUBMIT_SHORTCUT})`;
       }
     }
-    this.listToggleBtn.textContent = `已标 ${count} 条 ${this.listOpen ? '▴' : '▾'}`;
+    this.listToggleBtn.textContent = tr(`已标 ${count} 条 ${this.listOpen ? '▴' : '▾'}`, `${count} marked ${this.listOpen ? '▴' : '▾'}`);
     this.hintsEl.hidden = count > 0;
     if (this.listOpen) {
       this.renderListDropdown();
@@ -1078,7 +1082,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.listOpen = next;
     this.listDropdown.hidden = !next;
     this.listToggleBtn.setAttribute('aria-expanded', String(next));
-    this.listToggleBtn.textContent = `已标 ${this.items.length} 条 ${next ? '▴' : '▾'}`;
+    this.listToggleBtn.textContent = tr(`已标 ${this.items.length} 条 ${next ? '▴' : '▾'}`, `${this.items.length} marked ${next ? '▴' : '▾'}`);
     if (next) {
       this.renderListDropdown();
     }
@@ -1088,7 +1092,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     if (this.items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'p2a-lb-drop-empty';
-      empty.textContent = '暂无批注，在图片上框选即可添加';
+      empty.textContent = tr('暂无批注，在图片上框选即可添加', 'Nothing marked yet. Drag over the image to add one');
       this.listDropdown.replaceChildren(empty);
       return;
     }
@@ -1096,11 +1100,11 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     const head = document.createElement('div');
     head.className = 'p2a-lb-drop-head';
     const title = document.createElement('span');
-    title.textContent = `全部批注 (${this.items.length})`;
+    title.textContent = tr(`全部批注 (${this.items.length})`, `All annotations (${this.items.length})`);
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
     clearBtn.className = 'p2a-lb-del';
-    clearBtn.textContent = '清空';
+    clearBtn.textContent = tr('清空', 'Clear');
     clearBtn.addEventListener('click', () => this.clearAll());
     head.append(title, clearBtn);
 
@@ -1124,9 +1128,12 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         note.textContent = item.note.trim();
       } else if (item.shape === 'arrow') {
         const a = resolveArrow(item.px, item.arrow);
-        note.textContent = `移位（${describeDisplacement(a.from, a.to)}）`;
+        note.textContent = tr(
+          `移位（${describeDisplacement(a.from, a.to)}）`,
+          `Move (${describeDisplacement(a.from, a.to, 'px', 'en')})`,
+        );
       } else {
-        note.textContent = '(点击补充说明)';
+        note.textContent = tr('(点击补充说明)', '(click to describe)');
       }
       infoBtn.append(badge, note);
 
@@ -1134,7 +1141,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       delBtn.type = 'button';
       delBtn.className = 'p2a-lb-drop-del';
       delBtn.textContent = '✕';
-      delBtn.title = '删除此条';
+      delBtn.title = tr('删除此条', 'Delete this annotation');
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.deleteItem(item.id);
@@ -1162,8 +1169,8 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.popoverCoords.textContent = formatCoords(item.shape, item.px, item.arrow);
     this.popoverTextarea.placeholder =
       item.shape === 'arrow'
-        ? '可选输入对齐或布局说明（直接按 Enter 即可按箭头调整位置）…'
-        : '输入需要修改的样式、布局或文案指令…';
+        ? tr('可选输入对齐或布局说明（直接按 Enter 即可按箭头调整位置）…', 'Optional: how it should align (or press Enter to move it along the arrow)…')
+        : tr('输入需要修改的样式、布局或文案指令…', 'Describe the change to style, layout or copy…');
     this.popoverTextarea.value = item.note;
     this.popover.hidden = false;
     this.renderOverlay();
@@ -1181,7 +1188,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     const text = this.popoverTextarea.value.trim();
     if (!text && item.shape !== 'arrow') {
       this.popoverTextarea.focus();
-      this.showSnackbar('请填写修改说明后再确认，或点击「删除」移除选区');
+      this.showSnackbar(tr('请填写修改说明后再确认，或点击「删除」移除选区', 'Describe the change first, or click Delete to remove this mark'));
       return;
     }
     item.note = text;
@@ -1275,7 +1282,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.commitOrDiscardOpenPopover();
     const effective = this.getEffectiveItemsForPrompt();
     if (effective.length === 0) {
-      this.showSnackbar('请先完成至少一条批注再预览');
+      this.showSnackbar(tr('请先完成至少一条批注再预览', 'Add at least one annotation to preview'));
       return;
     }
     const md = buildLiveImagePreviewMarkdown(
@@ -1304,13 +1311,13 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       badge.className = 'p2a-lb-pop-idx';
       badge.textContent = `#${idx + 1}`;
       const shapeLabel =
-        it.shape === 'box' ? '框选' : it.shape === 'arrow' ? '箭头移位' : '点选';
+        it.shape === 'box' ? tr('框选', 'Area') : it.shape === 'arrow' ? tr('箭头移位', 'Move') : tr('点选', 'Point');
       const coords = document.createElement('span');
       coords.className = 'p2a-lb-pop-coords';
       coords.textContent = `${shapeLabel} · ${formatCoords(it.shape, it.px, it.arrow)}`;
       const editHint = document.createElement('span');
       editHint.className = 'p2a-lb-preview-edit';
-      editHint.textContent = '点击修改';
+      editHint.textContent = tr('点击修改', 'Edit');
       head.append(badge, coords, editHint);
 
       const note = document.createElement('div');
@@ -1319,7 +1326,10 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         note.textContent = it.note;
       } else if (it.shape === 'arrow') {
         const a = resolveArrow(it.px, it.arrow);
-        note.textContent = `将起点元素移动至终点（${describeDisplacement(a.from, a.to)}）`;
+        note.textContent = tr(
+          `将起点元素移动至终点（${describeDisplacement(a.from, a.to)}）`,
+          `Move the element at the start to the end (${describeDisplacement(a.from, a.to, 'px', 'en')})`,
+        );
       } else {
         note.textContent = '';
       }
@@ -1340,7 +1350,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     this.commitOrDiscardOpenPopover();
     const effective = this.getEffectiveItemsForPrompt();
     if (effective.length === 0) {
-      this.showSnackbar('暂无可复制的批注内容');
+      this.showSnackbar(tr('暂无可复制的批注内容', 'Nothing to copy yet'));
       return;
     }
     const md = buildLiveImagePreviewMarkdown(
@@ -1354,7 +1364,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     );
     const copied = await copyTextToClipboard(md);
     this.showSnackbar(
-      copied ? '已复制完整提示词到剪贴板' : '浏览器限制剪贴板写入，请点击「预览提示词」手动复制',
+      copied ? tr('已复制。粘贴给 AI 时，请把这张截图也一起发过去', 'Copied. Send this screenshot along when you paste it into your AI tool') : tr('浏览器限制剪贴板写入，请点击「预览提示词」手动复制', 'The browser blocked the clipboard. Open Preview and copy the text by hand'),
     );
   }
 
@@ -1791,7 +1801,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
             h.className = 'p2a-lb-arrow-handle';
             h.dataset.id = item.id;
             h.dataset.arrowEnd = endName;
-            h.title = endName === 'from' ? '拖拽调整箭头起点' : '拖拽调整箭头终点';
+            h.title = endName === 'from' ? tr('拖拽调整箭头起点', 'Drag to adjust the start') : tr('拖拽调整箭头终点', 'Drag to adjust the end');
             h.style.left = `${endName === 'from' ? fx : tx}px`;
             h.style.top = `${endName === 'from' ? fy : ty}px`;
             wrap.appendChild(h);
@@ -1978,14 +1988,14 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
     }
 
     if (this.items.length === 0) {
-      this.showSnackbar('请先在图片上框选、画箭头或点选至少一处批注');
+      this.showSnackbar(tr('请先在图片上框选、画箭头或点选至少一处批注', 'Mark at least one area, arrow or point on the image first'));
       return;
     }
 
     const emptyIdx = this.items.findIndex((it) => it.shape !== 'arrow' && !it.note.trim());
     if (emptyIdx !== -1) {
       this.openPopover(this.items[emptyIdx]!.id);
-      this.showSnackbar(`请先填写 #${emptyIdx + 1} 的批注内容`);
+      this.showSnackbar(tr(`请先填写 #${emptyIdx + 1} 的批注内容`, `Describe #${emptyIdx + 1} first`));
       return;
     }
 
@@ -1999,6 +2009,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
       );
       const payload: SubmitImageBatchRequest = {
         mode: 'image',
+        locale: uiLocale,
         context: {
           source: this.options.source ?? 'file',
           sourceLabel: this.options.alt || 'image.png',
@@ -2050,7 +2061,7 @@ class ImageAnnotatorSession implements ImageAnnotatorHandle {
         this.showSnackbar(outcome.message);
       }
     } catch (err) {
-      this.showSnackbar(err instanceof Error ? err.message : '提交批注失败');
+      this.showSnackbar(err instanceof Error ? err.message : tr('提交批注失败', 'Submit failed'));
     } finally {
       this.isSubmitting = false;
       if (!this.disposed) this.updateActionsState();

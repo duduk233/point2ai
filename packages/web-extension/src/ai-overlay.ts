@@ -4,6 +4,7 @@ import type {
   AgentOverlayPayload,
   RectPx,
 } from '@point2ai/protocol';
+import { t } from './i18n.js';
 
 export const AI_OVERLAY_HOST_ID = 'point2ai-ai-overlay-host';
 
@@ -376,22 +377,6 @@ function kindBadgeIcon(kind: AgentOverlayKind): string {
   }
 }
 
-function kindTitle(kind: AgentOverlayKind): string {
-  switch (kind) {
-    case 'changed':
-      return 'AI 已修改';
-    case 'question':
-      return 'AI 待确认';
-    case 'warning':
-      return 'AI 提醒';
-    case 'highlight':
-      return 'AI 高亮';
-    case 'info':
-    default:
-      return 'AI 说明';
-  }
-}
-
 function isPoint2AiHostElement(el: Element): boolean {
   return (
     el.id === AI_OVERLAY_HOST_ID ||
@@ -492,7 +477,7 @@ export class AiOverlayController {
 
   constructor(private readonly callbacks: AiOverlayCallbacks) {}
 
-  isInside(node: Node | null): boolean {
+  private isInside(node: Node | null): boolean {
     if (!node || !this.hostEl) return false;
     return node === this.hostEl || this.hostEl.contains(node);
   }
@@ -576,13 +561,13 @@ export class AiOverlayController {
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'p2a-ai-pill-btn is-accent';
-    nextBtn.textContent = '定位下一处';
+    nextBtn.textContent = t.aiNext;
     nextBtn.addEventListener('click', () => this.cycleFocus());
 
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
     clearBtn.className = 'p2a-ai-pill-btn';
-    clearBtn.textContent = '清除';
+    clearBtn.textContent = t.aiClear;
     clearBtn.addEventListener('click', () => {
       const id = this.activeOverlay?.id;
       this.clear();
@@ -681,11 +666,11 @@ export class AiOverlayController {
     if (!this.activeOverlay || !this.itemsLayerEl || !this.cardEl) return;
 
     if (this.pillTitleEl) {
-      this.pillTitleEl.textContent = this.activeOverlay.title ?? 'AI 视觉标注';
+      this.pillTitleEl.textContent = this.activeOverlay.title ?? t.aiOverlayTitle;
     }
     if (this.pillMetaEl) {
       const matched = this.resolved.filter((r) => getResolvedRect(r) !== null).length;
-      this.pillMetaEl.textContent = `${matched}/${this.resolved.length} 处`;
+      this.pillMetaEl.textContent = t.aiOverlayCount(matched, this.resolved.length);
     }
 
     this.itemsLayerEl.replaceChildren();
@@ -760,7 +745,7 @@ export class AiOverlayController {
 
     const chip = document.createElement('span');
     chip.className = 'p2a-ai-kind-chip';
-    chip.textContent = `${kindBadgeIcon(ann.kind)} ${kindTitle(ann.kind)}`;
+    chip.textContent = `${kindBadgeIcon(ann.kind)} ${t.aiKind[ann.kind]}`;
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -801,12 +786,12 @@ export class AiOverlayController {
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'p2a-ai-reply-input';
-      input.placeholder = ann.replyPlaceholder ?? '直接回复 Agent…';
+      input.placeholder = ann.replyPlaceholder ?? t.replyPlaceholder;
 
       const sendBtn = document.createElement('button');
       sendBtn.type = 'button';
       sendBtn.className = 'p2a-ai-reply-send';
-      sendBtn.textContent = '回传';
+      sendBtn.textContent = t.replySend;
 
       const statusEl = document.createElement('div');
       statusEl.className = 'p2a-ai-reply-status';
@@ -816,7 +801,7 @@ export class AiOverlayController {
         const text = input.value.trim();
         if (!text || !this.activeOverlay) return;
         sendBtn.disabled = true;
-        sendBtn.textContent = '发送中…';
+        sendBtn.textContent = t.replySending;
         try {
           const res = await this.callbacks.onReply({
             overlay: this.activeOverlay,
@@ -828,14 +813,14 @@ export class AiOverlayController {
           statusEl.textContent = res.message;
           if (res.ok) {
             input.value = '';
-            sendBtn.textContent = '已回传';
+            sendBtn.textContent = t.replySent;
           } else {
             sendBtn.disabled = false;
-            sendBtn.textContent = '重试';
+            sendBtn.textContent = t.replyRetry;
           }
         } catch {
           sendBtn.disabled = false;
-          sendBtn.textContent = '重试';
+          sendBtn.textContent = t.replyRetry;
         }
       };
 

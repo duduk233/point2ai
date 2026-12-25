@@ -1,4 +1,5 @@
 import { rectFromArrow } from './geometry.js';
+import type { Locale } from './locale.js';
 import type {
   AnnotationBatch,
   ArrowPx,
@@ -12,14 +13,11 @@ import type {
 } from './types.js';
 import { normalizeRect } from './validation.js';
 
-/** Sentinel stored in draft batches for assets that will be generated on submit. */
-export const PENDING_ASSET_PATH = '__point2ai_pending__';
-
 export interface WebDraftBatchInput {
   mode: 'web';
+  locale?: Locale;
   context: Omit<WebContext, 'cleanScreenshotPath'>;
   items: ReadonlyArray<SubmitWebItemInput & { id?: string }>;
-  attachScreenshot?: boolean;
 }
 
 export interface ImageDraftItemInput {
@@ -32,9 +30,9 @@ export interface ImageDraftItemInput {
 
 export interface ImageDraftBatchInput {
   mode: 'image';
+  locale?: Locale;
   context: Omit<ImageContext, 'originalImagePath' | 'indexImagePath'>;
   items: ReadonlyArray<ImageDraftItemInput>;
-  expectAssets?: boolean;
 }
 
 export type DraftBatchInput = WebDraftBatchInput | ImageDraftBatchInput;
@@ -57,14 +55,12 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
     return {
       id: '',
       version: 1,
+      ...(input.locale ? { locale: input.locale } : {}),
       mode: 'web',
       status: 'open',
       createdAt: now,
       updatedAt: now,
-      context: {
-        ...input.context,
-        ...(input.attachScreenshot ? { cleanScreenshotPath: PENDING_ASSET_PATH } : {}),
-      },
+      context: { ...input.context },
       items,
       summary: '',
     };
@@ -72,7 +68,6 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
 
   const w = Math.max(1, Math.round(input.context.width));
   const h = Math.max(1, Math.round(input.context.height));
-  const expectAssets = input.expectAssets ?? true;
 
   const items = input.items
     .filter((it) => it.shape === 'arrow' || it.note.trim().length > 0)
@@ -95,7 +90,6 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
                 },
               }
             : {}),
-          ...(expectAssets ? { cropPath: PENDING_ASSET_PATH } : {}),
         },
         createdAt: now,
       };
@@ -104,6 +98,7 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
   return {
     id: '',
     version: 1,
+    ...(input.locale ? { locale: input.locale } : {}),
     mode: 'image',
     status: 'open',
     createdAt: now,
@@ -112,8 +107,7 @@ export function toDraftBatch(input: DraftBatchInput): AnnotationBatch {
       ...input.context,
       width: w,
       height: h,
-      originalImagePath: expectAssets ? PENDING_ASSET_PATH : '',
-      ...(expectAssets ? { indexImagePath: PENDING_ASSET_PATH } : {}),
+      originalImagePath: '',
     },
     items,
     summary: '',

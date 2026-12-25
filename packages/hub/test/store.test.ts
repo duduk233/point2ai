@@ -213,3 +213,49 @@ test('BatchStore rejects invalid payload and prunes staging beyond 20 images', a
     await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
+
+test('stores in separate processes sharing one home never lose or hide each other\'s batches', async () => {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'point2ai-shared-home-'));
+  try {
+    const stores = [new BatchStore({ homeDir }), new BatchStore({ homeDir })];
+    const request = (n: number) => ({
+      mode: 'web' as const,
+      context: {
+        url: `http://localhost:3000/${n}`,
+        title: `Page ${n}`,
+        viewport: { width: 1280, height: 720, dpr: 1 },
+      },
+      items: [
+        {
+          note: `Note ${n}`,
+          target: {
+            kind: 'web' as const,
+            selector: '#go',
+            breadcrumb: [],
+            tagName: 'button',
+            rect: { x: 0, y: 0, w: 1, h: 1 },
+            outerHtmlSnippet: '',
+          },
+        },
+      ],
+    });
+    const saved = await Promise.all(
+      Array.from({ length: 20 }, (_, n) => stores[n % 2]!.saveBatch(request(n))),
+    );
+    for (const store of stores) {
+      assert.equal((await store.listBatches()).length, 20);
+    }
+
+    // A resolve made through one store is visible to the other despite its summary cache.
+    const target = saved[0]!.batch.id;
+    await stores[0]!.resolveBatch(target);
+    const seen = (await stores[1]!.listBatches()).find((s) => s.id === target);
+    assert.equal(seen?.status, 'resolved');
+
+    // One unreadable file must not take the whole history down.
+    await fs.writeFile(path.join(homeDir, 'batches', 'b_broken.json'), '{"id":');
+    assert.equal((await stores[1]!.listBatches()).length, 20);
+  } finally {
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});

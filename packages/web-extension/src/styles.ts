@@ -736,6 +736,11 @@ export const CONTENT_STYLES = `
   margin: 0;
 }
 
+.p2a-more-check:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .p2a-more-sep {
   height: 1px;
   background: var(--md-sys-color-outline-variant);
@@ -1143,7 +1148,7 @@ export const CONTENT_STYLES = `
   bottom: 76px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 25;
+  z-index: 31;
   pointer-events: auto;
   cursor: default;
   background: var(--md-sys-color-inverse-surface);
@@ -1159,8 +1164,32 @@ export const CONTENT_STYLES = `
   gap: 10px;
 }
 
+/* Copying from the preview reports back below the dialog instead of behind it. */
+.p2a-preview-backdrop:not([hidden]) ~ .p2a-snackbar {
+  bottom: 20px;
+}
+
 .p2a-snackbar.show {
   display: inline-flex;
+}
+
+.p2a-snackbar-action {
+  flex: none;
+  margin: -4px -8px -4px 0;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.p2a-snackbar-action:hover {
+  background: rgba(128, 128, 128, 0.28);
 }
 
 .p2a-drag-arrow,
@@ -1180,7 +1209,7 @@ export const CONTENT_STYLES = `
 
 .p2a-item-arrow {
   display: none;
-  z-index: 2147483639;
+  z-index: 5;
 }
 
 @media (max-width: 540px) {

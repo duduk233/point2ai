@@ -60,6 +60,11 @@ export interface GetLatestOptions {
   onlyOpen?: boolean;
 }
 
+interface CachedSummary {
+  signature: string;
+  summary: BatchSummary;
+}
+
 export interface SaveBatchResult {
   batch: AnnotationBatch;
   markdown: string;
@@ -115,6 +120,8 @@ export class BatchStore {
   readonly homeDir: string;
   readonly maxBatches: number;
   private writeQueue: Promise<unknown> = Promise.resolve();
+  private summaryCache = new Map<string, CachedSummary>();
+  private lastCreatedMs = 0;
 
   constructor(options: BatchStoreOptions = {}) {
     const cfg = resolveHubConfig({
@@ -159,6 +166,12 @@ export class BatchStore {
     return next;
   }
 
+  /** Strictly increasing within this store, so batches saved in one millisecond keep their order. */
+  private nextCreatedAt(): string {
+    this.lastCreatedMs = Math.max(Date.now(), this.lastCreatedMs + 1);
+    return new Date(this.lastCreatedMs).toISOString();
+  }
+
   private async ensureLayout(): Promise<void> {
     await Promise.all([
       fs.mkdir(this.batchesDir, { recursive: true }),
@@ -179,18 +192,15 @@ export class BatchStore {
     return `${createBatchId()}_${crypto.randomBytes(2).toString('hex')}`;
   }
 
+  /**
+   * Hub, MCP, CLI and the DSH plugin may each hold their own store on one home directory,
+   * so batches/*.json is the only source of truth. index.json and latest.json are
+   * derived snapshots for external readers and are never read back.
+   */
   private async readAllSummariesFromDisk(): Promise<BatchSummary[]> {
-    const indexed = await readJsonIfExists<BatchSummary[]>(this.indexPath);
-    if (Array.isArray(indexed)) {
-      return indexed;
-    }
-    return this.rebuildSummariesFromBatchesDir();
-  }
-
-  private async rebuildSummariesFromBatchesDir(): Promise<BatchSummary[]> {
-    let entries: string[];
+    let names: string[];
     try {
-      entries = await fs.readdir(this.batchesDir);
+      names = await fs.readdir(this.batchesDir);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return [];
@@ -198,16 +208,36 @@ export class BatchStore {
       throw err;
     }
 
-    const batches: AnnotationBatch[] = [];
-    for (const name of entries) {
-      if (!name.endsWith('.json')) continue;
-      const batch = await readJsonIfExists<AnnotationBatch>(path.join(this.batchesDir, name));
-      if (batch && typeof batch.id === 'string') {
-        batches.push(batch);
-      }
-    }
-    batches.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return batches.map((b) => buildBatchSummary(b));
+    const fresh = new Map<string, CachedSummary>();
+    await Promise.all(
+      names.map(async (name) => {
+        if (!name.endsWith('.json') || !SAFE_ID_RE.test(name.slice(0, -5))) return;
+        const filePath = path.join(this.batchesDir, name);
+        try {
+          const stat = await fs.stat(filePath);
+          const signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+          const cached = this.summaryCache.get(name);
+          if (cached?.signature === signature) {
+            fresh.set(name, cached);
+            return;
+          }
+          const batch = await readJsonIfExists<AnnotationBatch>(filePath);
+          if (batch && typeof batch.id === 'string' && Array.isArray(batch.items)) {
+            fresh.set(name, { signature, summary: buildBatchSummary(batch) });
+          }
+        } catch (err) {
+          // Evicted by another process mid-read, or a hand-edited file: skip just this one.
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && !(err instanceof SyntaxError)) {
+            throw err;
+          }
+        }
+      }),
+    );
+    this.summaryCache = fresh;
+
+    return [...fresh.values()]
+      .map((entry) => entry.summary)
+      .sort((x, y) => y.createdAt.localeCompare(x.createdAt) || y.id.localeCompare(x.id));
   }
 
   private async pruneOldBatches(summaries: BatchSummary[]): Promise<BatchSummary[]> {
@@ -236,7 +266,7 @@ export class BatchStore {
     return this.withWriteLock(async () => {
       await this.ensureLayout();
       const id = await this.allocateBatchId();
-      const now = new Date().toISOString();
+      const now = this.nextCreatedAt();
 
       const batch =
         validated.mode === 'web'
@@ -247,9 +277,7 @@ export class BatchStore {
 
       await atomicWriteFile(this.batchJsonPath(id), `${JSON.stringify(batch, null, 2)}\n`);
 
-      const currentSummaries = await this.readAllSummariesFromDisk();
-      const filtered = currentSummaries.filter((s) => s.id !== id);
-      const updatedSummaries = await this.pruneOldBatches([buildBatchSummary(batch), ...filtered]);
+      const updatedSummaries = await this.pruneOldBatches(await this.readAllSummariesFromDisk());
 
       await atomicWriteFile(this.indexPath, `${JSON.stringify(updatedSummaries, null, 2)}\n`);
       await atomicWriteFile(this.latestPath, `${JSON.stringify(batch, null, 2)}\n`);
@@ -286,6 +314,7 @@ export class BatchStore {
     return {
       id,
       version: 1,
+      ...(req.locale ? { locale: req.locale } : {}),
       mode: 'web',
       status: 'open',
       createdAt: now,
@@ -357,6 +386,7 @@ export class BatchStore {
     return {
       id,
       version: 1,
+      ...(req.locale ? { locale: req.locale } : {}),
       mode: 'image',
       status: 'open',
       createdAt: now,
@@ -396,13 +426,6 @@ export class BatchStore {
   }
 
   async getLatest(options: GetLatestOptions = {}): Promise<AnnotationBatch | null> {
-    if (!options.mode && !options.onlyOpen) {
-      const latest = await readJsonIfExists<AnnotationBatch>(this.latestPath);
-      if (latest) {
-        return latest;
-      }
-    }
-
     const summaries = await this.listBatches({
       mode: options.mode,
       status: options.onlyOpen ? 'open' : undefined,
@@ -438,11 +461,7 @@ export class BatchStore {
       await atomicWriteFile(this.batchJsonPath(updated.id), `${JSON.stringify(updated, null, 2)}\n`);
 
       const summaries = await this.readAllSummariesFromDisk();
-      const updatedSummary = buildBatchSummary(updated);
-      const nextSummaries = summaries.some((s) => s.id === updated.id)
-        ? summaries.map((s) => (s.id === updated.id ? updatedSummary : s))
-        : [updatedSummary, ...summaries];
-      await atomicWriteFile(this.indexPath, `${JSON.stringify(nextSummaries, null, 2)}\n`);
+      await atomicWriteFile(this.indexPath, `${JSON.stringify(summaries, null, 2)}\n`);
 
       const currentLatest = await readJsonIfExists<AnnotationBatch>(this.latestPath);
       if (currentLatest?.id === updated.id) {

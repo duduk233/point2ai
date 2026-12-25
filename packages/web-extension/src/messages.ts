@@ -8,6 +8,10 @@ export const DEFAULT_HUB_PORT = 4242;
 
 export const STORAGE_KEYS = {
   hubPort: 'point2ai_hub_port',
+  /** Off unless the user opts in; see webmcp.ts. */
+  webMcpBridge: 'point2ai_webmcp_bridge',
+  /** `zh` or `en`; absent means the browser's language. */
+  locale: 'point2ai_locale',
 } as const;
 
 export const TOGGLE_COMMAND = 'toggle-picker';
@@ -18,7 +22,6 @@ export type ExtensionMessage =
   | { type: 'POINT2AI_RENDER_AI_OVERLAY'; overlay: AgentOverlayPayload }
   | { type: 'POINT2AI_CLEAR_AI_OVERLAY'; overlayId?: string }
   | { type: 'TOGGLE_PICKER_FROM_POPUP' }
-  | { type: 'SYNC_OVERLAYS_FROM_POPUP' }
   | { type: 'FETCH_MATCHING_OVERLAYS'; url: string }
   | { type: 'CLEAR_HUB_OVERLAY'; overlayId?: string }
   | { type: 'CAPTURE_CLEAN_SCREENSHOT' }

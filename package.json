@@ -1,6 +1,6 @@
 {
   "name": "point2ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "author": "LiuL (https://github.com/duduk233)",
@@ -24,6 +24,7 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
+    "test:e2e": "npm run test:e2e --workspace=@point2ai/web-extension",
     "verify": "node scripts/verify.mjs",
     "check": "npm run build && npm run typecheck && npm test && npm run verify",
     "clean": "rm -rf packages/*/dist packages/*/dist-test packages/*/*.tsbuildinfo"

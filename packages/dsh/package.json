@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-point2ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DeepSeek Harness 原生插件：集成 point2ai 跨技术栈 UI 批注工具、左侧批注记录面板与看图灯箱原地批注",
   "license": "MIT",
   "author": "LiuL (https://github.com/duduk233)",

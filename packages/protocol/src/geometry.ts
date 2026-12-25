@@ -1,3 +1,4 @@
+import { DEFAULT_LOCALE, type Locale } from './locale.js';
 import type { ArrowPx, ImageShape, PointPx, RectPx } from './types.js';
 
 export interface Point2D {
@@ -162,15 +163,26 @@ export function moveArrowEndpoint(
     : { from: { ...arrow.from }, to: clamped };
 }
 
-export function describeDisplacement(from: PointPx, to: PointPx, unit = 'px'): string {
+const DIRECTIONS: Record<Locale, { right: string; left: string; down: string; up: string; join: string; none: string }> = {
+  zh: { right: '向右', left: '向左', down: '向下', up: '向上', join: '、', none: '原地' },
+  en: { right: 'right', left: 'left', down: 'down', up: 'up', join: ', ', none: 'no movement' },
+};
+
+export function describeDisplacement(
+  from: PointPx,
+  to: PointPx,
+  unit = 'px',
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  const words = DIRECTIONS[locale];
   const dx = Math.round(to.x - from.x);
   const dy = Math.round(to.y - from.y);
   const parts: string[] = [];
-  if (dx > 0) parts.push(`向右 ${dx} ${unit}`);
-  else if (dx < 0) parts.push(`向左 ${Math.abs(dx)} ${unit}`);
-  if (dy > 0) parts.push(`向下 ${dy} ${unit}`);
-  else if (dy < 0) parts.push(`向上 ${Math.abs(dy)} ${unit}`);
-  return parts.length > 0 ? parts.join('、') : '原地';
+  if (dx > 0) parts.push(`${words.right} ${dx} ${unit}`);
+  else if (dx < 0) parts.push(`${words.left} ${Math.abs(dx)} ${unit}`);
+  if (dy > 0) parts.push(`${words.down} ${dy} ${unit}`);
+  else if (dy < 0) parts.push(`${words.up} ${Math.abs(dy)} ${unit}`);
+  return parts.length > 0 ? parts.join(words.join) : words.none;
 }
 
 export function resizeRect(
@@ -386,4 +398,16 @@ export function computeContextualCropRect(
     w: right - left,
     h: bottom - top,
   };
+}
+
+/**
+ * Distance between two boxes along the axis that separates them. Null when they overlap
+ * or sit diagonally, where a single number would be misleading.
+ */
+export function measureGap(a: RectPx, b: RectPx): { axis: 'x' | 'y'; px: number } | null {
+  const x = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
+  const y = Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h);
+  if (x >= 0 && y < 0) return { axis: 'x', px: x };
+  if (y >= 0 && x < 0) return { axis: 'y', px: y };
+  return null;
 }

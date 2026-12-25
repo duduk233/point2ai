@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -110,7 +110,7 @@
         color: var(--md-sys-color-success);
       }
 
-      .status-pill.offline {
+      .status-pill.error {
         background: var(--md-sys-color-error-container);
         color: var(--md-sys-color-error);
       }
@@ -300,8 +300,39 @@
         outline: none;
       }
 
+      .locale-select {
+        width: auto;
+        padding-right: 28px;
+        font-family: inherit;
+        appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23808489' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 12px center;
+      }
+
       .port-input:focus {
         border-color: var(--md-sys-color-primary);
+      }
+
+      .option-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding-top: 10px;
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface);
+        cursor: pointer;
+      }
+
+      .option-row input {
+        margin: 2px 0 0;
+        accent-color: var(--md-sys-color-primary);
+      }
+
+      .option-hint {
+        display: block;
+        margin-top: 2px;
+        color: var(--md-sys-color-on-surface-variant);
       }
 
       .notice {
@@ -324,33 +355,29 @@
         <span>point2ai</span>
       </div>
       <div class="status-group">
-        <span id="hub-status" class="status-pill">检测中…</span>
-        <span id="open-count-pill" class="count-pill">待处理 0 批</span>
+        <span id="hub-status" class="status-pill" data-t="statusChecking"></span>
+        <span id="open-count-pill" class="count-pill"></span>
       </div>
     </div>
 
     <div class="card">
-      <button id="toggle-picker-btn" type="button" class="btn btn-primary">
-        开启页面拾取
-      </button>
+      <button id="toggle-picker-btn" type="button" class="btn btn-primary" data-t="startPicking"></button>
 
-      <button id="open-annotator-btn" type="button" class="btn btn-tonal">
-        打开工作台 / 图像批注
-      </button>
+      <button id="open-annotator-btn" type="button" class="btn btn-tonal" data-t="openWorkbench"></button>
 
       <div id="offline-box" class="offline-box">
-        <div class="offline-hint">支持右键菜单（框选/批注页面、批注此元素）或页面拖框/点选，可离线预览复制，也可启动 Hub 同步至 MCP 与保存无标注原图：</div>
+        <div class="offline-hint" data-t="offlineHint"></div>
         <code id="start-cmd-text" class="offline-cmd">point2ai start --daemon</code>
         <div class="offline-actions">
-          <button id="copy-cmd-btn" type="button" class="btn btn-sm">复制启动命令</button>
-          <button id="retry-health-btn" type="button" class="btn btn-sm">重试</button>
+          <button id="copy-cmd-btn" type="button" class="btn btn-sm" data-t="copyStartCommand"></button>
+          <button id="retry-health-btn" type="button" class="btn btn-sm" data-t="recheck"></button>
         </div>
       </div>
 
       <details id="advanced-settings" class="advanced">
-        <summary class="advanced-summary">高级设置</summary>
+        <summary class="advanced-summary" data-t="advanced"></summary>
         <div class="port-row">
-          <label for="port-input" class="port-label">本地服务端口</label>
+          <label for="port-input" class="port-label" data-t="portLabel"></label>
           <div class="port-controls">
             <input
               id="port-input"
@@ -360,9 +387,24 @@
               max="65535"
               value="4242"
             />
-            <button id="save-port-btn" type="button" class="btn btn-sm">保存</button>
+            <button id="save-port-btn" type="button" class="btn btn-sm" data-t="save"></button>
           </div>
         </div>
+        <div class="port-row">
+          <label for="locale-select" class="port-label" data-t="languageLabel"></label>
+          <select id="locale-select" class="port-input locale-select">
+            <option value="" data-t="languageAuto"></option>
+            <option value="en">English</option>
+            <option value="zh">中文</option>
+          </select>
+        </div>
+        <label class="option-row">
+          <input id="webmcp-toggle" type="checkbox" />
+          <span>
+            <span data-t="webMcpLabel"></span>
+            <span class="option-hint" data-t="webMcpHint"></span>
+          </span>
+        </label>
       </details>
     </div>
 

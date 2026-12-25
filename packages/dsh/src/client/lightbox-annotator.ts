@@ -11,6 +11,7 @@ import {
   findDshImageLightbox,
   getImageDraft,
   saveImageDraft,
+  tr,
   type LiveAnnotationDraftItem,
 } from './lightbox-utils';
 
@@ -56,7 +57,7 @@ function openAnnotatorSession(
     });
     const data = (await res.json()) as { ok?: boolean; markdown?: string; error?: string };
     if (!res.ok || !data.ok || !data.markdown) {
-      throw new Error(data.error || `提交失败 (HTTP ${res.status})`);
+      throw new Error(data.error || tr(`提交失败 (HTTP ${res.status})`, `Submit failed (HTTP ${res.status})`));
     }
 
     if (options.draftKey) {
@@ -69,7 +70,7 @@ function openAnnotatorSession(
       options.onSubmitted?.(data.markdown, sendNow);
       return delivered
         ? { close: true }
-        : { message: '当前未打开会话，请打开会话后重试或切换为「文本提示词」' };
+        : { message: tr('当前未打开会话，请打开会话后重试或切换为「文本提示词」', 'No session is open. Open one and retry, or switch to Text prompt') };
     }
 
     const delivered = options.bridge.deliverText(data.markdown, sendNow);
@@ -80,7 +81,7 @@ function openAnnotatorSession(
       return { close: true };
     }
     await copyTextSafe(data.markdown);
-    return { message: '已保存批注并写入剪贴板，可直接粘贴到会话输入框' };
+    return { message: tr('已保存批注并写入剪贴板，可直接粘贴到会话输入框', 'Saved and copied. Paste it into the session input') };
   };
 
   let handle: ImageAnnotatorHandle | null = null;
@@ -94,7 +95,7 @@ function openAnnotatorSession(
     enableDeliveryModeSwitch: true,
     initialDeliveryMode: 'annotated-image',
     leftAction: {
-      label: '← 返回',
+      label: tr('← 返回', '← Back'),
       onClick: () => handle?.destroy(),
     },
     onDraftChange: options.draftKey
@@ -104,8 +105,8 @@ function openAnnotatorSession(
     actions: [
       {
         id: 'fill',
-        label: '填入输入框',
-        previewLabel: '填入输入框',
+        label: tr('填入输入框', 'Insert into input'),
+        previewLabel: tr('填入输入框', 'Insert into input'),
         variant: 'primary',
         isPrimarySubmit: true,
         showItemCount: true,
@@ -113,8 +114,8 @@ function openAnnotatorSession(
       },
       {
         id: 'send',
-        label: '发送',
-        previewLabel: '填入并发送',
+        label: tr('发送', 'Send'),
+        previewLabel: tr('填入并发送', 'Insert and send'),
         variant: 'tonal',
         onSubmit: (payload, _md, context) => submitToDsh(payload, context, true),
       },
@@ -152,7 +153,7 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     const draftCount = getImageDraft(src).length;
     const labelSpan = triggerBtn.querySelector('.p2a-lb-trigger-label');
     if (labelSpan) {
-      labelSpan.textContent = draftCount > 0 ? `继续批注 (${draftCount})` : '框选批注';
+      labelSpan.textContent = draftCount > 0 ? tr(`继续批注 (${draftCount})`, `Continue (${draftCount})`) : tr('框选批注', 'Annotate');
     }
   };
 
@@ -243,10 +244,10 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
     const pill = document.createElement('button');
     pill.type = 'button';
     pill.className = 'p2a-lb-trigger';
-    pill.title = '在原图上框选并填写文字指令（原图保持干净，坐标与文字直填输入框）';
+    pill.title = tr('在原图上框选并填写文字指令（原图保持干净，坐标与文字直填输入框）', 'Mark areas on the image and describe the changes. The original stays untouched');
 
     const draftCount = getImageDraft(info.src).length;
-    const labelText = draftCount > 0 ? `继续批注 (${draftCount})` : '框选批注';
+    const labelText = draftCount > 0 ? tr(`继续批注 (${draftCount})`, `Continue (${draftCount})`) : tr('框选批注', 'Annotate');
     pill.innerHTML =
       '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
       '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke="currentColor" stroke-width="2.1"/>' +
@@ -258,7 +259,7 @@ export function installLightboxEnhancer(bridge: LightboxComposerBridge): () => v
 
     const subHint = document.createElement('div');
     subHint.className = 'p2a-lb-trigger-hint';
-    subHint.textContent = '拖拽画框或按 B / A / P 标记，不涂鸦原图';
+    subHint.textContent = tr('拖拽画框或按 B / A / P 标记，不涂鸦原图', 'Drag an area, or press B / A / P. The original stays untouched');
 
     pill.addEventListener('mousedown', (e) => e.stopPropagation());
     pill.addEventListener('click', (e) => {

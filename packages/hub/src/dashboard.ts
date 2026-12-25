@@ -1,10 +1,15 @@
-export function renderWorkbenchHtml(): string {
+import { translator, type Locale } from '@point2ai/protocol';
+
+export function renderWorkbenchHtml(locale: Locale): string {
+  const tr = translator(locale);
+  /** Same as `tr`, for string literals inside the page script. */
+  const js = (zh: string, en: string) => JSON.stringify(tr(zh, en));
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${tr('zh-CN', 'en')}">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>point2ai 工作台</title>
+    <title>${tr('point2ai 工作台', 'point2ai workbench')}</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -740,20 +745,20 @@ export function renderWorkbenchHtml(): string {
               stroke-linecap="round"
             />
           </svg>
-          <span>point2ai 工作台</span>
+          <span>${tr('point2ai 工作台', 'point2ai workbench')}</span>
         </div>
         <span class="hub-pill" id="hub-status" data-state="checking">
           <span class="hub-dot" aria-hidden="true"></span>
-          <span id="hub-status-label">检测本地服务…</span>
+          <span id="hub-status-label">${tr('检测本地服务…', 'Checking local service…')}</span>
         </span>
       </div>
       <div class="top-bar-right">
-        <a class="btn btn-filled" href="/annotate">打开图像批注画布 →</a>
+        <a class="btn btn-filled" href="/annotate">${tr('打开图像批注画布 →', 'Open image canvas →')}</a>
       </div>
     </header>
 
     <main class="main-wrap">
-      <section class="entry-grid" aria-label="批注入口">
+      <section class="entry-grid" aria-label="${tr('批注入口', 'Ways to annotate')}">
         <article class="entry-card">
           <div>
             <div class="entry-head">
@@ -777,25 +782,25 @@ export function renderWorkbenchHtml(): string {
                   />
                 </svg>
               </div>
-              <h2 class="entry-title">桌面 / 静态截图批注</h2>
+              <h2 class="entry-title">${tr('桌面 / 静态截图批注', 'Desktop apps and screenshots')}</h2>
             </div>
             <p class="entry-desc" style="margin-top: 10px">
-              适用于桌面应用、游戏画面、设计稿或任意截图。支持框选与点选多目标，原图与局部切片像素零烧录污染。
+              ${tr('适用于桌面应用、游戏画面、设计稿或任意截图。支持框选与点选多目标，原图与局部切片像素零烧录污染。', 'For desktop apps, games, designs or any screenshot. Mark several areas and points at once. The original and its crops stay untouched.')}
             </p>
           </div>
           <div class="entry-meta">
             <div class="meta-row">
-              <span>终端截图命令 (macOS)</span>
+              <span>${tr('终端截图命令 (macOS)', 'Capture from the terminal (macOS)')}</span>
               <code class="code-chip">point2ai capture</code>
             </div>
             <div class="meta-row">
-              <span>本地图片 / 画布贴图</span>
+              <span>${tr('本地图片 / 画布贴图', 'Local image or paste')}</span>
               <code class="code-chip">point2ai annotate &lt;imagePath&gt;</code>
             </div>
           </div>
           <div class="entry-actions">
-            <a class="btn btn-filled" href="/annotate">进入画布 (/annotate)</a>
-            <button type="button" class="btn btn-outlined" id="copy-capture-cmd">复制截图命令</button>
+            <a class="btn btn-filled" href="/annotate">${tr('进入画布 (/annotate)', 'Open canvas (/annotate)')}</a>
+            <button type="button" class="btn btn-outlined" id="copy-capture-cmd">${tr('复制截图命令', 'Copy capture command')}</button>
           </div>
         </article>
 
@@ -813,59 +818,59 @@ export function renderWorkbenchHtml(): string {
                   />
                 </svg>
               </div>
-              <h2 class="entry-title">网页元素批注</h2>
+              <h2 class="entry-title">${tr('网页元素批注', 'Web page elements')}</h2>
             </div>
             <p class="entry-desc" style="margin-top: 10px">
-              在 Chrome / Edge 中打开任意网页直接点选 DOM 元素并原地批注，自动提取 Selector、样式、源码线索与干净参考图。
+              ${tr('在 Chrome / Edge 中打开任意网页直接点选 DOM 元素并原地批注，自动提取 Selector、样式、源码线索与干净参考图。', 'Click elements on any page in Chrome or Edge and annotate them in place. Selectors, styles, source hints and an unmarked screenshot are collected for you.')}
             </p>
           </div>
           <div class="entry-meta">
             <div class="meta-row">
-              <span>扩展加载目录 (开发者模式)</span>
+              <span>${tr('扩展加载目录 (开发者模式)', 'Extension folder (developer mode)')}</span>
               <code class="code-chip">packages/web-extension/dist</code>
             </div>
             <div class="meta-row">
-              <span>页面拾取快捷键</span>
+              <span>${tr('页面拾取快捷键', 'Picker shortcut')}</span>
               <code class="code-chip" id="web-shortcut-chip">Alt+Shift+P</code>
             </div>
           </div>
           <div class="entry-actions">
-            <button type="button" class="btn btn-tonal" id="copy-ext-path">复制扩展相对路径</button>
+            <button type="button" class="btn btn-tonal" id="copy-ext-path">${tr('复制扩展相对路径', 'Copy folder path')}</button>
             <span style="font-size: 12px; color: var(--md-sys-color-on-surface-variant)">
-              在 <code class="code-chip">chrome://extensions</code> 加载即可
+              ${tr('在 <code class="code-chip">chrome://extensions</code> 加载即可', 'Load it at <code class="code-chip">chrome://extensions</code>')}
             </span>
           </div>
         </article>
       </section>
 
-      <section aria-label="最近批注记录">
+      <section aria-label="${tr('最近批注记录', 'Recent annotations')}">
         <div class="section-bar">
           <div class="section-title-group">
-            <h2 class="section-title">最近批注记录</h2>
-            <span class="count-badge" id="batch-count">0 条</span>
+            <h2 class="section-title">${tr('最近批注记录', 'Recent annotations')}</h2>
+            <span class="count-badge" id="batch-count">${tr('0 条', '0')}</span>
           </div>
           <div class="filter-row">
-            <button type="button" class="chip-btn is-active" data-filter="all">全部</button>
-            <button type="button" class="chip-btn" data-filter="open">待处理</button>
-            <button type="button" class="chip-btn" data-filter="resolved">已完成</button>
-            <button type="button" class="btn btn-outlined btn-sm" id="refresh-btn">刷新</button>
+            <button type="button" class="chip-btn is-active" data-filter="all">${tr('全部', 'All')}</button>
+            <button type="button" class="chip-btn" data-filter="open">${tr('待处理', 'Open')}</button>
+            <button type="button" class="chip-btn" data-filter="resolved">${tr('已完成', 'Done')}</button>
+            <button type="button" class="btn btn-outlined btn-sm" id="refresh-btn">${tr('刷新', 'Refresh')}</button>
           </div>
         </div>
 
         <div class="timeline" id="timeline" style="margin-top: 14px">
           <div class="empty-state">
-            <h3>正在加载批注记录…</h3>
-            <p>读取本地 Hub 最近 20 条批注批次</p>
+            <h3>${tr('正在加载批注记录…', 'Loading annotations…')}</h3>
+            <p>${tr('读取本地 Hub 最近 20 条批注批次', 'Reading the latest 20 batches from the local Hub')}</p>
           </div>
         </div>
       </section>
     </main>
 
-    <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="无字干净图片预览">
+    <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="${tr('无字干净图片预览', 'Unmarked image preview')}">
       <div class="lightbox-dialog">
         <div class="lightbox-head">
-          <span class="lightbox-title" id="lightbox-title">图片预览</span>
-          <button type="button" class="btn btn-outlined btn-sm" id="lightbox-close">关闭</button>
+          <span class="lightbox-title" id="lightbox-title">${tr('图片预览', 'Image preview')}</span>
+          <button type="button" class="btn btn-outlined btn-sm" id="lightbox-close">${tr('关闭', 'Close')}</button>
         </div>
         <img class="lightbox-img" id="lightbox-img" alt="" />
       </div>
@@ -923,7 +928,7 @@ export function renderWorkbenchHtml(): string {
             showToast(successMsg);
             return true;
           } catch {
-            showToast('复制失败，请手动复制');
+            showToast(${js('复制失败，请手动复制', 'Copy failed. Please copy it by hand')});
             return false;
           }
         }
@@ -931,7 +936,7 @@ export function renderWorkbenchHtml(): string {
         function formatTime(iso) {
           try {
             const d = new Date(iso);
-            return d.toLocaleString('zh-CN', {
+            return d.toLocaleString('${tr('zh-CN', 'en')}', {
               month: '2-digit',
               day: '2-digit',
               hour: '2-digit',
@@ -962,10 +967,10 @@ export function renderWorkbenchHtml(): string {
         });
 
         document.getElementById('copy-capture-cmd').addEventListener('click', () => {
-          copyText('point2ai capture', '已复制命令: point2ai capture');
+          copyText('point2ai capture', ${js('已复制命令: point2ai capture', 'Copied: point2ai capture')});
         });
         document.getElementById('copy-ext-path').addEventListener('click', () => {
-          copyText('packages/web-extension/dist', '已复制扩展目录: packages/web-extension/dist');
+          copyText('packages/web-extension/dist', ${js('已复制扩展目录: packages/web-extension/dist', 'Copied: packages/web-extension/dist')});
         });
 
         async function loadHealth() {
@@ -974,10 +979,10 @@ export function renderWorkbenchHtml(): string {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             hubStatusEl.dataset.state = 'ready';
-            hubStatusLabel.textContent = '本地服务就绪 · :' + data.port + ' (待处理 ' + data.openCount + ')';
+            hubStatusLabel.textContent = ${js('本地服务就绪 · :', 'Local service ready · :')} + data.port + ${js(' (待处理 ', ' (open: ')} + data.openCount + ')';
           } catch {
             hubStatusEl.dataset.state = 'error';
-            hubStatusLabel.textContent = '服务未连接';
+            hubStatusLabel.textContent = ${js('服务未连接', 'Service not connected')};
           }
         }
 
@@ -985,7 +990,7 @@ export function renderWorkbenchHtml(): string {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'thumb-card';
-          btn.title = '点击查看大图（无烧录原图/切片）';
+          btn.title = ${js('点击查看大图（无烧录原图/切片）', 'Click to enlarge')};
 
           const wrap = document.createElement('div');
           wrap.className = 'thumb-img-wrap';
@@ -1010,20 +1015,20 @@ export function renderWorkbenchHtml(): string {
             return entry.batch.status === currentFilter;
           });
 
-          batchCountEl.textContent = visible.length + ' 条';
+          batchCountEl.textContent = visible.length + ${js(' 条', '')};
           timelineEl.textContent = '';
 
           if (visible.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'empty-state';
             const h3 = document.createElement('h3');
-            h3.textContent = currentFilter === 'all' ? '暂无批注记录' : '当前筛选下无批注记录';
+            h3.textContent = currentFilter === 'all' ? ${js('暂无批注记录', 'No annotations yet')} : ${js('当前筛选下无批注记录', 'Nothing matches this filter')};
             const p = document.createElement('p');
-            p.textContent = '在网页中按快捷键拾取元素，或打开图像批注画布开始标记。';
+            p.textContent = ${js('在网页中按快捷键拾取元素，或打开图像批注画布开始标记。', 'Press the shortcut on a web page, or open the image canvas to start.')};
             const link = document.createElement('a');
             link.className = 'btn btn-tonal';
             link.href = '/annotate';
-            link.textContent = '打开图像批注画布';
+            link.textContent = ${js('打开图像批注画布', 'Open image canvas')};
             empty.append(h3, p, link);
             timelineEl.appendChild(empty);
             return;
@@ -1045,15 +1050,15 @@ export function renderWorkbenchHtml(): string {
 
             const modePill = document.createElement('span');
             modePill.className = 'pill ' + (batch.mode === 'web' ? 'pill-mode-web' : 'pill-mode-image');
-            modePill.textContent = batch.mode === 'web' ? '网页批注' : '图像批注';
+            modePill.textContent = batch.mode === 'web' ? ${js('网页批注', 'Web page')} : ${js('图像批注', 'Image')};
 
             const statusPill = document.createElement('span');
             statusPill.className = 'pill ' + (batch.status === 'open' ? 'pill-status-open' : 'pill-status-resolved');
-            statusPill.textContent = batch.status === 'open' ? '待处理' : '已完成';
+            statusPill.textContent = batch.status === 'open' ? ${js('待处理', 'Open')} : ${js('已完成', 'Done')};
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'batch-time';
-            timeSpan.textContent = formatTime(batch.createdAt) + ' · ' + batch.items.length + ' 项';
+            timeSpan.textContent = formatTime(batch.createdAt) + ' · ' + batch.items.length + ${js(' 项', ' items')};
 
             const idSpan = document.createElement('span');
             idSpan.className = 'batch-id';
@@ -1069,10 +1074,10 @@ export function renderWorkbenchHtml(): string {
               titleEl.textContent =
                 batch.context.sourceLabel ||
                 (batch.context.source === 'capture'
-                  ? '屏幕截图'
+                  ? ${js('屏幕截图', 'Screen capture')}
                   : batch.context.source === 'paste'
-                    ? '剪贴板贴图'
-                    : '本地图片');
+                    ? ${js('剪贴板贴图', 'Pasted image')}
+                    : ${js('本地图片', 'Local image')});
             }
 
             const subEl = document.createElement('div');
@@ -1098,18 +1103,18 @@ export function renderWorkbenchHtml(): string {
             const copyBtn = document.createElement('button');
             copyBtn.type = 'button';
             copyBtn.className = 'btn btn-outlined btn-sm';
-            copyBtn.textContent = '复制 Markdown';
+            copyBtn.textContent = ${js('复制 Markdown', 'Copy Markdown')};
             copyBtn.addEventListener('click', async () => {
               let md = markdown;
               if (!md) {
                 const res = await fetch('/api/batches/' + encodeURIComponent(batch.id) + '?format=markdown');
                 md = await res.text();
               }
-              const ok = await copyText(md, '已复制 ' + batch.id + ' 的 Markdown');
+              const ok = await copyText(md, ${js('已复制 ', 'Copied ')} + batch.id + ${js(' 的 Markdown', ' as Markdown')});
               if (ok) {
-                copyBtn.textContent = '已复制 ✓';
+                copyBtn.textContent = ${js('已复制 ✓', 'Copied ✓')};
                 setTimeout(() => {
-                  copyBtn.textContent = '复制 Markdown';
+                  copyBtn.textContent = ${js('复制 Markdown', 'Copy Markdown')};
                 }, 1600);
               }
             });
@@ -1119,7 +1124,7 @@ export function renderWorkbenchHtml(): string {
               const resolveBtn = document.createElement('button');
               resolveBtn.type = 'button';
               resolveBtn.className = 'btn btn-tonal btn-sm';
-              resolveBtn.textContent = '标记已完成';
+              resolveBtn.textContent = ${js('标记已完成', 'Mark as done')};
               resolveBtn.addEventListener('click', async () => {
                 resolveBtn.disabled = true;
                 try {
@@ -1131,12 +1136,12 @@ export function renderWorkbenchHtml(): string {
                   if (!res.ok) throw new Error('HTTP ' + res.status);
                   const data = await res.json();
                   entry.batch = data.batch;
-                  showToast('已标记完成: ' + batch.id);
+                  showToast(${js('已标记完成: ', 'Done: ')} + batch.id);
                   renderTimeline();
                   loadHealth();
                 } catch {
                   resolveBtn.disabled = false;
-                  showToast('标记失败，请重试');
+                  showToast(${js('标记失败，请重试', 'Could not mark it as done. Try again')});
                 }
               });
               actions.appendChild(resolveBtn);
@@ -1156,8 +1161,8 @@ export function renderWorkbenchHtml(): string {
               thumbs.push(
                 buildThumbCard(
                   '/api/batches/' + encodeURIComponent(batch.id) + '/assets/index.png',
-                  '全局索引图 · #1…#' + batch.items.length,
-                  batch.id + ' · 全局编号索引图',
+                  ${js('全局索引图 · #1…#', 'Index image · #1…#')} + batch.items.length,
+                  batch.id + ${js(' · 全局编号索引图', ' · index image')},
                 ),
               );
             }
@@ -1166,8 +1171,8 @@ export function renderWorkbenchHtml(): string {
               thumbs.push(
                 buildThumbCard(
                   '/api/batches/' + encodeURIComponent(batch.id) + '/assets/original.png',
-                  '无字原图 · 零烧录',
-                  batch.id + ' · 无字干净原图',
+                  ${js('无字原图 · 零烧录', 'Unmarked original')},
+                  batch.id + ${js(' · 无字干净原图', ' · unmarked original')},
                 ),
               );
             }
@@ -1184,17 +1189,17 @@ export function renderWorkbenchHtml(): string {
               const displayNote =
                 item.note ||
                 (item.target.kind === 'image' && item.target.shape === 'arrow'
-                  ? '位置调整（按箭头起点 → 终点移动）'
+                  ? ${js('位置调整（按箭头起点 → 终点移动）', 'Move along the arrow')}
                   : item.target.kind === 'web' && item.target.move
-                    ? '位置调整（按箭头起点 → 终点移动）'
-                    : '（仅引用）');
+                    ? ${js('位置调整（按箭头起点 → 终点移动）', 'Move along the arrow')}
+                    : ${js('（仅引用）', '(reference only)')});
               noteDiv.append(idxSpan, document.createTextNode(displayNote));
 
               const targetDiv = document.createElement('div');
               targetDiv.className = 'item-target';
               if (item.target.kind === 'web') {
                 const moveSuffix = item.target.move
-                  ? ' · 箭头 (' +
+                  ? ${js(' · 箭头 (', ' · arrow (')} +
                     item.target.move.from.x +
                     ', ' +
                     item.target.move.from.y +
@@ -1226,7 +1231,7 @@ export function renderWorkbenchHtml(): string {
                     },
                   };
                   targetDiv.textContent =
-                    '箭头移位 (' +
+                    ${js('箭头移位 (', 'Move arrow (')} +
                     arr.from.x +
                     ', ' +
                     arr.from.y +
@@ -1237,7 +1242,7 @@ export function renderWorkbenchHtml(): string {
                     ')';
                 } else if (item.target.shape === 'box') {
                   targetDiv.textContent =
-                    '像素框 [' +
+                    ${js('像素框 [', 'Box [')} +
                     item.target.px.x +
                     ', ' +
                     item.target.px.y +
@@ -1248,7 +1253,7 @@ export function renderWorkbenchHtml(): string {
                     ']';
                 } else {
                   targetDiv.textContent =
-                    '坐标点 px(' + item.target.px.x + ', ' + item.target.px.y + ')';
+                    ${js('坐标点 px(', 'Point px(')} + item.target.px.x + ', ' + item.target.px.y + ')';
                 }
                 if (item.target.cropPath) {
                   thumbs.push(
@@ -1258,8 +1263,8 @@ export function renderWorkbenchHtml(): string {
                         '/assets/crops/item-' +
                         item.index +
                         '.png',
-                      '切片 #' + item.index + ' · 含周边',
-                      batch.id + ' · 无字局部切片 #' + item.index,
+                      ${js('切片 #', 'Crop #')} + item.index + ${js(' · 含周边', ' · with context')},
+                      batch.id + ${js(' · 无字局部切片 #', ' · unmarked crop #')} + item.index,
                     ),
                   );
                 }
@@ -1308,9 +1313,9 @@ export function renderWorkbenchHtml(): string {
             const errBox = document.createElement('div');
             errBox.className = 'empty-state';
             const h3 = document.createElement('h3');
-            h3.textContent = '加载批注列表失败';
+            h3.textContent = ${js('加载批注列表失败', 'Could not load the annotations')};
             const p = document.createElement('p');
-            p.textContent = '请确认 point2ai Hub 正在运行，然后点击刷新。';
+            p.textContent = ${js('请确认 point2ai Hub 正在运行，然后点击刷新。', 'Make sure the point2ai Hub is running, then click Refresh.')};
             errBox.append(h3, p);
             timelineEl.appendChild(errBox);
           }

@@ -8,8 +8,7 @@ import {
 } from '../src/region.js';
 import {
   buildBreadcrumb,
-  renderWebBatchMarkdownFallback,
-  renderWebBatchMarkdownPreview,
+  renderWebBatchText,
   sanitizeOuterHtmlString,
 } from '../src/selector.js';
 
@@ -46,7 +45,7 @@ test('sanitizeOuterHtmlString respects maxLen and appends ellipsis', () => {
   assert.equal(sanitized.endsWith('…'), true);
 });
 
-test('renderWebBatchMarkdownFallback produces protocol-compliant markdown', () => {
+test('renderWebBatchText produces protocol-compliant markdown', () => {
   const req: SubmitWebBatchRequest = {
     mode: 'web',
     context: {
@@ -86,7 +85,7 @@ test('renderWebBatchMarkdownFallback produces protocol-compliant markdown', () =
   const validation = validateSubmitRequest(req);
   assert.equal(validation.ok, true);
 
-  const md = renderWebBatchMarkdownFallback(req);
+  const md = renderWebBatchText(req);
 
   assert.equal(md.startsWith('# [point2ai]'), true);
   assert.match(md, /http:\/\/localhost:3000\/dashboard/);
@@ -98,11 +97,8 @@ test('renderWebBatchMarkdownFallback produces protocol-compliant markdown', () =
   assert.match(md, /`Save Changes`/);
   assert.match(md, /`src\/components\/SaveButton\.tsx:24:7`/);
   assert.match(md, /```html\n\s*<button class="primary">Save Changes<\/button>\n\s*```/);
-  // Task content precedes metadata/footer.
-  assert.ok(md.indexOf('> 按钮右侧内边距太小，建议改成 16px') < md.indexOf('---'));
-  // Offline: not persisted, so no batch id / resolve instructions / assets.
+  // Not persisted, so no batch id / resolve instructions / assets.
   assert.doesNotMatch(md, /resolve/);
-  assert.doesNotMatch(md, /__point2ai_pending__/);
   assert.doesNotMatch(md, /无标注页面截图/);
 });
 
@@ -135,7 +131,7 @@ test('buildBreadcrumb formats up to 6 ancestor labels cleanly', () => {
   ]);
 });
 
-test('renderWebBatchMarkdownPreview generates structured prompt with optional screenshot note', () => {
+test('renderWebBatchText stays free of placeholders and hub-only details', () => {
   const req: SubmitWebBatchRequest = {
     mode: 'web',
     context: {
@@ -160,15 +156,10 @@ test('renderWebBatchMarkdownPreview generates structured prompt with optional sc
     ],
   };
 
-  const withShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: true });
-  assert.match(withShot, /> 把主按钮改成胶囊圆角/);
-  assert.match(withShot, /`button#submit`/);
-  assert.match(withShot, /无标注页面截图/);
-  assert.doesNotMatch(withShot, /__point2ai_pending__/);
-  assert.doesNotMatch(withShot, /resolve/);
-
-  const withoutShot = renderWebBatchMarkdownPreview(req, { attachScreenshot: false });
-  assert.doesNotMatch(withoutShot, /无标注页面截图/);
+  const md = renderWebBatchText(req);
+  assert.match(md, /> 把主按钮改成胶囊圆角/);
+  assert.match(md, /`button#submit`/);
+  assert.doesNotMatch(md, /无标注页面截图|提交后|尚未提交|附件与元数据|resolve/);
 });
 
 test('normalizeDragRect and computeUnionRect handle reverse drag and connected elements', () => {
@@ -225,4 +216,12 @@ test('selectRegionCandidates locks tight single button over plain wrapper and ex
     selectRegionCandidates({ x: 8, y: 4, w: 890, h: 44 }, navNodes, viewport).length,
     12,
   );
+});
+
+test('sanitizeOuterHtmlString never exposes typed or embedded secrets', () => {
+  const sanitized = sanitizeOuterHtmlString(
+    '<form action="/pay?token=abc123"><input type="hidden" name="csrf" value="tok_1"><input type="password" value="hunter2"></form>',
+  );
+  assert.doesNotMatch(sanitized, /abc123|tok_1|hunter2/);
+  assert.match(sanitized, /name="csrf"/);
 });

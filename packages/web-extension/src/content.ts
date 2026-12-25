@@ -1,22 +1,42 @@
 import {
   createOverlayId,
   describeDisplacement,
+  matchesOverlayUrlPattern,
+  redactUrl,
   validatePushOverlayRequest,
   type AgentOverlayPayload,
   type RectPx,
   type SubmitWebBatchRequest,
+  type WebContainerInfo,
   type WebElementReference,
   type WebMoveIntent,
   type WebTarget,
 } from '@point2ai/protocol';
-import { AiOverlayController, type AiOverlayReplyContext } from './ai-overlay.js';
-import type {
-  CaptureScreenshotResponse,
-  ExtensionMessage,
-  HubHealthResponse,
-  OverlayActionResponse,
-  SubmitBatchMessageResponse,
-  ToggleResponse,
+import {
+  AiOverlayController,
+  type AiOverlayRenderResult,
+  type AiOverlayReplyContext,
+} from './ai-overlay.js';
+import { getContextTarget, trackContextTarget } from './context-target.js';
+import { loadLocale, locale, t } from './i18n.js';
+import {
+  findCommonContainer,
+  findScrollable,
+  getComposedParent,
+  getFrameDocument,
+  getHostFrame,
+  getViewportRect,
+  isFrameElement,
+  pickElementAt,
+} from './dom-tree.js';
+import {
+  STORAGE_KEYS,
+  type CaptureScreenshotResponse,
+  type ExtensionMessage,
+  type HubHealthResponse,
+  type OverlayActionResponse,
+  type SubmitBatchMessageResponse,
+  type ToggleResponse,
 } from './messages.js';
 import {
   createEmptyOverlayRefs,
@@ -24,14 +44,18 @@ import {
 } from './overlay-dom.js';
 import {
   copyTextToClipboard,
-  ensurePageProbeScript,
-  ensureWebMcpScript,
   mountCursorStyle,
   nextAnimationFrame,
-  probeElementSourceLocation,
+  probeElementSource,
   unmountCursorStyle,
+  withFramesHittable,
 } from './page-bridge.js';
-import { WEBMCP_REQUEST_EVENT, WEBMCP_RESPONSE_EVENT } from './webmcp.js';
+import { SourceResolver } from './source-resolver.js';
+import {
+  WEBMCP_REQUEST_EVENT,
+  WEBMCP_RESPONSE_EVENT,
+  type WebMcpRequestDetail,
+} from './webmcp-events.js';
 import {
   computeUnionRect,
   findElementsInRegion,
@@ -40,11 +64,12 @@ import {
 import {
   buildBreadcrumb,
   buildCssSelector,
+  buildScope,
   extractAttributes,
   extractComputedStyles,
+  extractLayoutStyles,
   extractTextPreview,
-  renderWebBatchMarkdownFallback,
-  renderWebBatchMarkdownPreview,
+  renderWebBatchText,
   sanitizeOuterHtml,
 } from './selector.js';
 import {
@@ -71,13 +96,23 @@ interface DragState {
   active: boolean;
 }
 
+/** Where an element was when the user drew on it, so drawings can follow it afterwards. */
+interface CaptureAnchor {
+  element: Element;
+  x: number;
+  y: number;
+  scrollX: number;
+  scrollY: number;
+}
+
 interface AnnotatedItemDraft {
   id: string;
   element: Element;
   elements: Element[];
+  /** `selectionRect` and `move` are in viewport coordinates as of `anchor`. */
   selectionRect?: RectPx;
   move?: WebMoveIntent;
-  scrollAtCapture?: Point2D;
+  anchor: CaptureAnchor;
   note: string;
   confirmed: boolean;
   target: WebTarget;
@@ -99,6 +134,22 @@ interface ContentWindow extends Window {
 
 const IS_MAC = isMacOs();
 const SUBMIT_SHORTCUT_LABEL = getSubmitShortcutLabel(IS_MAC);
+/** Upper bound on waiting for source maps; without them only line numbers are missing. */
+const SOURCE_WAIT_MS = 1500;
+
+function captureAnchor(element: Element): CaptureAnchor {
+  const rect = getViewportRect(element);
+  return { element, x: rect.left, y: rect.top, scrollX: window.scrollX, scrollY: window.scrollY };
+}
+
+function toRectPx(rect: { left: number; top: number; width: number; height: number }): RectPx {
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    w: Math.max(0, Math.round(rect.width)),
+    h: Math.max(0, Math.round(rect.height)),
+  };
+}
 
 class Point2AiOverlay {
   private active = false;
@@ -106,6 +157,10 @@ class Point2AiOverlay {
   private submitting = false;
   private attachScreenshot = true;
   private items: AnnotatedItemDraft[] = [];
+  /** What the last copy, submit or clear took away, kept until the next one. */
+  private lastBatch: AnnotatedItemDraft[] = [];
+  private hubOnline = false;
+  private readonly sources = new SourceResolver(() => this.handleSourceResolved());
   private itemNodes = new Map<string, ItemDomNodes>();
   private activeItemId: string | null = null;
   private listOpen = false;
@@ -174,6 +229,8 @@ class Point2AiOverlay {
   private listToggleBtnEl: HTMLButtonElement | null = null;
   private listDropdownEl: HTMLDivElement | null = null;
   private listItemsEl: HTMLDivElement | null = null;
+  private restoreBtnEl: HTMLButtonElement | null = null;
+  private previewSubEl: HTMLDivElement | null = null;
   private screenshotCheckboxEl: HTMLInputElement | null = null;
   private clearBtnEl: HTMLButtonElement | null = null;
   private hudClearBtnEl: HTMLButtonElement | null = null;
@@ -207,7 +264,7 @@ class Point2AiOverlay {
     return this.active;
   }
 
-  annotateContextTarget(target: Element | null, capturedAt: number): boolean {
+  annotateContextTarget(target: Element | null): boolean {
     this.toolMode = 'element';
     if (!this.active) {
       this.activate();
@@ -215,26 +272,13 @@ class Point2AiOverlay {
       this.renderAll();
     }
 
-    const fresh =
-      target &&
-      target.isConnected &&
-      Date.now() - capturedAt < 15_000 &&
-      target !== this.hostEl &&
-      !this.hostEl?.contains(target) &&
-      target.tagName !== 'HTML';
-
-    if (fresh) {
+    if (target && target.tagName !== 'HTML' && !this.hostEl?.contains(target)) {
       this.selectElement(target);
       return true;
     }
 
-    this.showSnackbar('已进入元素点选模式，点击目标元素即可批注');
+    this.showSnackbar(t.pickContextTarget, 5000);
     return true;
-  }
-
-  isInsideOverlay(node: Node | null): boolean {
-    if (!node || !this.hostEl) return false;
-    return node === this.hostEl || this.hostEl.contains(node);
   }
 
   private ensureHost(): void {
@@ -270,7 +314,7 @@ class Point2AiOverlay {
       if (!this.activeItemId) return;
       const item = this.items.find((i) => i.id === this.activeItemId);
       if (item && item.elements.length === 1 && this.canStepToParent(item.element)) {
-        this.previewParentEl = item.element.parentElement;
+        this.previewParentEl = getComposedParent(item.element);
         this.renderMatchHighlights();
       }
     });
@@ -392,6 +436,10 @@ class Point2AiOverlay {
       this.clearAllItems(true);
     });
 
+    this.restoreBtnEl?.addEventListener('click', () => {
+      this.restoreLastBatch();
+    });
+
     this.previewBtnEl?.addEventListener('click', () => {
       this.toggleMoreMenu(false);
       this.openPreviewModal();
@@ -436,6 +484,9 @@ class Point2AiOverlay {
       this.closePreviewModal();
       void this.submitAll();
     });
+
+    // The host is rebuilt after every session, so this must not live on window.
+    this.rootEl?.addEventListener('pointerenter', () => void this.refreshHubState());
   }
 
   private isSubmitShortcut(event: KeyboardEvent): boolean {
@@ -474,8 +525,11 @@ class Point2AiOverlay {
     if (this.active) return;
     this.active = true;
     this.ensureHost();
-    ensurePageProbeScript();
     mountCursorStyle();
+    void this.refreshHubState();
+    // Keys pressed inside a frame go to the framed page, so Esc and shortcuts would be dead.
+    const focused = document.activeElement;
+    if (focused && isFrameElement(focused)) focused.blur();
 
     if (this.snackbarTimer !== null) {
       window.clearTimeout(this.snackbarTimer);
@@ -505,6 +559,8 @@ class Point2AiOverlay {
     document.addEventListener('keydown', this.handleKeyDown, true);
     document.addEventListener('keyup', this.handleKeyUp, true);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('focus', this.handleWindowFocus);
+    document.addEventListener('wheel', this.handleWheel, { capture: true, passive: false });
     window.addEventListener('scroll', this.handleViewportChange, true);
     window.addEventListener('resize', this.handleViewportChange, true);
 
@@ -520,7 +576,7 @@ class Point2AiOverlay {
     const confirmedCount = this.items.filter((i) => i.confirmed).length;
     if (confirmedCount > 0) {
       this.deactivate(true);
-      this.showSnackbar(`已暂存 ${confirmedCount} 条批注，按快捷键可继续编辑`, 3800, () => {
+      this.showSnackbar(t.parked(confirmedCount), 3800, () => {
         if (!this.active) this.destroyHost();
       });
       return;
@@ -560,6 +616,8 @@ class Point2AiOverlay {
     document.removeEventListener('keydown', this.handleKeyDown, true);
     document.removeEventListener('keyup', this.handleKeyUp, true);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('focus', this.handleWindowFocus);
+    document.removeEventListener('wheel', this.handleWheel, true);
     window.removeEventListener('scroll', this.handleViewportChange, true);
     window.removeEventListener('resize', this.handleViewportChange, true);
 
@@ -600,12 +658,41 @@ class Point2AiOverlay {
   }
 
   private pickTargetAt(clientX: number, clientY: number): Element | null {
-    const candidates = document.elementsFromPoint(clientX, clientY);
-    return (
-      candidates.find(
-        (el) => el !== this.hostEl && el.tagName !== 'HTML' && !this.hostEl?.contains(el),
-      ) ?? null
-    );
+    return withFramesHittable(() => pickElementAt(document, clientX, clientY));
+  }
+
+  /** Frames ignore the pointer while picking, so scrolling them has to be done for them. */
+  private handleWheel = (event: WheelEvent): void => {
+    if (!this.active || this.isInsideHost(event) || event.ctrlKey) return;
+    const target = this.pickTargetAt(event.clientX, event.clientY);
+    if (!target || !getHostFrame(target)) return;
+    const scroller = findScrollable(target, event.deltaX, event.deltaY);
+    if (!scroller) return;
+
+    event.preventDefault();
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? scroller.clientHeight
+          : 1;
+    scroller.scrollBy({ left: event.deltaX * unit, top: event.deltaY * unit, behavior: 'instant' });
+    this.handleViewportChange();
+  };
+
+  private async refreshHubState(): Promise<HubHealthResponse | undefined> {
+    const res = await chrome.runtime
+      .sendMessage<ExtensionMessage, HubHealthResponse>({ type: 'CHECK_HUB_HEALTH' })
+      .catch(() => undefined);
+    this.hubOnline = Boolean(res?.ok);
+    if (this.active) this.renderHud();
+    return res;
+  }
+
+  private handleSourceResolved(): void {
+    for (const item of this.items) this.refreshItemTarget(item);
+    if (this.active) this.renderPopoverSource();
+    if (this.previewOpen) this.refreshPreviewContent();
   }
 
   private handlePointerBlock = (event: Event): void => {
@@ -791,12 +878,12 @@ class Point2AiOverlay {
         event.clientY - finished.startY,
       );
       if (!finished.active || dist < 8) {
-        this.showSnackbar('请从待移动元素按住拖拽至目标位置画出移位箭头');
+        this.showSnackbar(t.arrowTooShort);
         return;
       }
       const sourceEl = finished.sourceEl ?? this.pickTargetAt(finished.startX, finished.startY);
       if (!sourceEl) {
-        this.showSnackbar('箭头起点未命中可移动的网页元素');
+        this.showSnackbar(t.arrowNoSource);
         return;
       }
       const destEl = this.pickTargetAt(event.clientX, event.clientY);
@@ -819,7 +906,7 @@ class Point2AiOverlay {
         event.clientX,
         event.clientY,
       );
-      const matched = findElementsInRegion(document, dragRect, this.hostEl);
+      const matched = withFramesHittable(() => findElementsInRegion(document, dragRect));
       this.selectRegion(dragRect, matched);
       return;
     }
@@ -898,8 +985,20 @@ class Point2AiOverlay {
       return;
     }
 
-    if (event.code === 'Space' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // A HUD button reached with Tab keeps its own Space and Enter.
+    const focused = path[0];
+    const onFocusedControl =
+      this.isInsideHost(event) && focused instanceof Element && focused.matches(':focus-visible');
+
+    if (
+      event.code === 'Space' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !onFocusedControl
+    ) {
       event.preventDefault();
+      event.stopPropagation();
       this.rootEl?.classList.add('is-peeking');
       return;
     }
@@ -913,15 +1012,11 @@ class Point2AiOverlay {
 
     if (!event.metaKey && !event.ctrlKey && !event.altKey) {
       const lower = event.key.toLowerCase();
-      if (lower === 'b') {
+      const mode = ({ b: 'box', a: 'arrow', p: 'element' } as const)[lower];
+      if (mode) {
         event.preventDefault();
-        this.setToolMode('box');
-      } else if (lower === 'a') {
-        event.preventDefault();
-        this.setToolMode('arrow');
-      } else if (lower === 'p') {
-        event.preventDefault();
-        this.setToolMode('element');
+        event.stopPropagation();
+        this.setToolMode(mode);
       }
     }
   };
@@ -934,6 +1029,10 @@ class Point2AiOverlay {
 
   private handleWindowBlur = (): void => {
     this.rootEl?.classList.remove('is-peeking');
+  };
+
+  private handleWindowFocus = (): void => {
+    void this.refreshHubState();
   };
 
   private handleViewportChange = (): void => {
@@ -957,23 +1056,67 @@ class Point2AiOverlay {
   };
 
   private captureElementReference(el: Element): WebElementReference {
-    const rect = el.getBoundingClientRect();
+    const scope = buildScope(el);
     return {
       selector: buildCssSelector(el),
+      ...(scope ? { scope } : {}),
       breadcrumb: buildBreadcrumb(el),
       tagName: el.tagName.toLowerCase(),
-      rect: {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        w: Math.max(0, Math.round(rect.width)),
-        h: Math.max(0, Math.round(rect.height)),
-      },
+      rect: toRectPx(getViewportRect(el)),
       textPreview: extractTextPreview(el),
       attributes: extractAttributes(el),
       computedStyles: extractComputedStyles(el),
       outerHtmlSnippet: sanitizeOuterHtml(el, 1200),
-      sourceLocation: probeElementSourceLocation(el),
+      sourceLocation: this.sources.locate(probeElementSource(el)),
     };
+  }
+
+  private captureContainer(elements: Element[]): WebContainerInfo | undefined {
+    const container = findCommonContainer(elements);
+    if (!container || (elements.length === 1 && container.tagName === 'BODY')) return undefined;
+    // A shadow host sits outside the scope the other selectors are resolved in.
+    if (container.getRootNode() !== elements[0]!.getRootNode()) return undefined;
+    const sourceLocation = this.sources.locate(probeElementSource(container));
+    return {
+      selector: buildCssSelector(container),
+      tagName: container.tagName.toLowerCase(),
+      computedStyles: extractLayoutStyles(container),
+      ...(sourceLocation ? { sourceLocation } : {}),
+    };
+  }
+
+  /** How far the drawn-on element has travelled since capture (scrolling, reflow). */
+  private getAnchorShift({ anchor }: AnnotatedItemDraft): Point2D {
+    if (anchor.element.isConnected) {
+      const rect = getViewportRect(anchor.element);
+      if (rect.width > 0 || rect.height > 0) {
+        return { x: Math.round(rect.left - anchor.x), y: Math.round(rect.top - anchor.y) };
+      }
+    }
+    return {
+      x: Math.round(anchor.scrollX - window.scrollX),
+      y: Math.round(anchor.scrollY - window.scrollY),
+    };
+  }
+
+  private getItemMove(item: AnnotatedItemDraft): WebMoveIntent | undefined {
+    if (!item.move) return undefined;
+    const { x, y } = this.getAnchorShift(item);
+    return {
+      ...item.move,
+      from: { x: item.move.from.x + x, y: item.move.from.y + y },
+      to: { x: item.move.to.x + x, y: item.move.to.y + y },
+    };
+  }
+
+  /** Re-reads the elements and moves drawings along, so one target uses one coordinate frame. */
+  private refreshItemTarget(item: AnnotatedItemDraft): void {
+    if (!item.elements.some((el) => el.isConnected)) return;
+    item.target = this.captureDraftTarget(
+      item.elements,
+      this.getItemSelectionViewportRect(item) ?? undefined,
+      this.getItemMove(item),
+    );
   }
 
   private captureDraftTarget(
@@ -985,6 +1128,7 @@ class Point2AiOverlay {
     const activeEls = connected.length > 0 ? connected : elements;
     const refs = activeEls.map((el) => this.captureElementReference(el));
     const primary = refs[0]!;
+    const container = this.captureContainer(activeEls);
     const unionRect =
       computeUnionRect(refs.map((r) => r.rect)) ?? selectionRect ?? primary.rect;
 
@@ -992,6 +1136,7 @@ class Point2AiOverlay {
       kind: 'web',
       ...primary,
       rect: unionRect,
+      ...(container ? { container } : {}),
       ...(selectionRect ? { selectionRect } : {}),
       ...(refs.length > 1 ? { references: refs } : {}),
       ...(move ? { move } : {}),
@@ -1030,6 +1175,7 @@ class Point2AiOverlay {
       id: `item_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       element: el,
       elements: [el],
+      anchor: captureAnchor(el),
       note: '',
       confirmed: false,
       target: this.captureDraftTarget([el]),
@@ -1047,13 +1193,12 @@ class Point2AiOverlay {
     }
     this.flushOpenPopoverBeforeSwitch();
 
-    const captureScroll = { x: window.scrollX, y: window.scrollY };
     const draft: AnnotatedItemDraft = {
       id: `item_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       element: el,
       elements: [el],
       move,
-      scrollAtCapture: captureScroll,
+      anchor: captureAnchor(el),
       note: '',
       confirmed: false,
       target: this.captureDraftTarget([el], undefined, move),
@@ -1067,7 +1212,7 @@ class Point2AiOverlay {
 
   private selectRegion(selectionRect: RectPx, matched: Element[]): void {
     if (matched.length === 0) {
-      this.showSnackbar('框选区域内未命中可引用的网页元素');
+      this.showSnackbar(t.regionEmpty);
       return;
     }
 
@@ -1076,14 +1221,12 @@ class Point2AiOverlay {
     }
     this.flushOpenPopoverBeforeSwitch();
 
-    const captureScroll = { x: window.scrollX, y: window.scrollY };
-
     if (matched.length === 1) {
       const singleEl = matched[0]!;
       const existing = this.items.find((i) => i.elements.length === 1 && i.element === singleEl);
       if (existing) {
         existing.selectionRect = selectionRect;
-        existing.scrollAtCapture = captureScroll;
+        existing.anchor = captureAnchor(singleEl);
         existing.target = this.captureDraftTarget([singleEl], selectionRect);
         this.openPopover(existing.id);
         this.renderAll();
@@ -1096,7 +1239,7 @@ class Point2AiOverlay {
       element: matched[0]!,
       elements: [...matched],
       selectionRect,
-      scrollAtCapture: captureScroll,
+      anchor: captureAnchor(matched[0]!),
       note: '',
       confirmed: false,
       target: this.captureDraftTarget(matched, selectionRect),
@@ -1119,7 +1262,7 @@ class Point2AiOverlay {
   }
 
   private canStepToParent(el: Element): boolean {
-    const parent = el.parentElement;
+    const parent = getComposedParent(el);
     if (!parent) return false;
     const tag = parent.tagName.toUpperCase();
     return tag !== 'BODY' && tag !== 'HTML';
@@ -1130,17 +1273,14 @@ class Point2AiOverlay {
     const item = this.items.find((i) => i.id === this.activeItemId);
     if (!item || item.elements.length !== 1 || !this.canStepToParent(item.element)) return;
 
-    const parent = item.element.parentElement!;
+    const parent = getComposedParent(item.element)!;
     this.previewParentEl = null;
     this.focusedRefEl = null;
     item.element = parent;
     item.elements = [parent];
     item.selectionRect = undefined;
-    if (!item.move) {
-      item.scrollAtCapture = undefined;
-    }
     item.note = this.popoverTextareaEl?.value ?? item.note;
-    item.target = this.captureDraftTarget([parent], undefined, item.move);
+    this.refreshItemTarget(item);
 
     this.openPopover(item.id);
     this.renderAll();
@@ -1154,7 +1294,7 @@ class Point2AiOverlay {
     item.elements = item.elements.filter((candidate) => candidate !== el);
     item.element = item.elements[0]!;
     item.note = this.popoverTextareaEl?.value ?? item.note;
-    item.target = this.captureDraftTarget(item.elements, item.selectionRect);
+    this.refreshItemTarget(item);
 
     this.openPopover(item.id);
     this.renderAll();
@@ -1167,10 +1307,10 @@ class Point2AiOverlay {
       ? this.items.find((i) => i.id === this.activeItemId)
       : undefined;
     this.popoverConfirmBtn.textContent = hasNote
-      ? '确认 (Enter)'
+      ? t.confirm
       : activeItem?.move
-        ? '确认移位 (Enter)'
-        : '仅引用 (Enter)';
+        ? t.confirmMove
+        : t.confirmReference;
   }
 
   private renderPopoverRefChips(item: AnnotatedItemDraft): void {
@@ -1201,7 +1341,7 @@ class Point2AiOverlay {
       rmBtn.type = 'button';
       rmBtn.className = 'p2a-ref-chip-remove';
       rmBtn.textContent = '×';
-      rmBtn.title = '移除此组件引用';
+      rmBtn.title = t.removeReference;
       rmBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.removeRefElement(item.id, el);
@@ -1240,11 +1380,11 @@ class Point2AiOverlay {
     }
     if (this.popoverChipEl) {
       if (item.elements.length > 1) {
-        this.popoverChipEl.textContent = `框选 ${item.elements.length} 个组件引用`;
+        this.popoverChipEl.textContent = t.referencedCount(item.elements.length);
         this.popoverChipEl.title =
           item.target.references?.map((r) => r.selector).join('\n') || item.target.selector;
       } else if (item.move) {
-        const moveDesc = describeDisplacement(item.move.from, item.move.to, 'px');
+        const moveDesc = describeDisplacement(item.move.from, item.move.to, 'px', locale);
         this.popoverChipEl.textContent = `${item.target.selector} · ${moveDesc}`;
         this.popoverChipEl.title = `${item.target.selector} (${item.move.from.x},${item.move.from.y}) → (${item.move.to.x},${item.move.to.y})`;
       } else {
@@ -1258,16 +1398,7 @@ class Point2AiOverlay {
     }
     this.renderPopoverRefChips(item);
 
-    if (this.popoverSourceEl) {
-      const loc = item.target.sourceLocation;
-      if (loc && item.elements.length === 1) {
-        const lineStr = loc.line ? `:${loc.line}` : '';
-        this.popoverSourceEl.textContent = `${loc.file}${lineStr}${loc.componentName ? ` (${loc.componentName})` : ''}`;
-        this.popoverSourceEl.style.display = 'block';
-      } else {
-        this.popoverSourceEl.style.display = 'none';
-      }
-    }
+    this.renderPopoverSource();
 
     this.popoverTextareaEl.value = item.note;
     this.syncConfirmButtonLabel();
@@ -1282,6 +1413,23 @@ class Point2AiOverlay {
     });
   }
 
+  private renderPopoverSource(): void {
+    const item = this.items.find((i) => i.id === this.activeItemId);
+    if (!item || !this.popoverSourceEl) return;
+
+    const loc = item.elements.length === 1 ? item.target.sourceLocation : undefined;
+    let text = '';
+    if (loc?.file) {
+      text = `${loc.file}${loc.line ? `:${loc.line}` : ''}${loc.componentName ? ` (${loc.componentName})` : ''}`;
+    } else if (loc?.componentName) {
+      text = t.component(loc.componentName);
+    } else if (isFrameElement(item.element) && !getFrameDocument(item.element)) {
+      text = t.crossOriginFrame;
+    }
+    this.popoverSourceEl.textContent = text;
+    this.popoverSourceEl.style.display = text ? 'block' : 'none';
+  }
+
   private confirmActivePopover(): void {
     if (!this.activeItemId || !this.popoverTextareaEl) return;
     const item = this.items.find((i) => i.id === this.activeItemId);
@@ -1289,9 +1437,7 @@ class Point2AiOverlay {
 
     item.note = this.popoverTextareaEl.value.trim();
     item.confirmed = true;
-    if (item.elements.some((el) => el.isConnected)) {
-      item.target = this.captureDraftTarget(item.elements, item.selectionRect, item.move);
-    }
+    this.refreshItemTarget(item);
     this.activeItemId = null;
     this.focusedRefEl = null;
     this.previewParentEl = null;
@@ -1326,16 +1472,33 @@ class Point2AiOverlay {
     this.renderAll();
   }
 
-  private clearAllItems(notify = false): void {
+  private setAsideItems(): void {
+    this.lastBatch = this.items.filter((item) => item.confirmed);
     this.items = [];
     this.activeItemId = null;
+  }
+
+  private restoreLastBatch(): void {
+    if (this.lastBatch.length === 0) return;
+    this.items = [...this.lastBatch, ...this.items];
+    this.lastBatch = [];
+    if (this.active) {
+      this.snackbarEl?.classList.remove('show');
+      this.renderAll();
+    } else {
+      this.activate();
+    }
+  }
+
+  private clearAllItems(notify = false): void {
+    this.setAsideItems();
     this.hoveredItemId = null;
     this.focusedRefEl = null;
     this.previewParentEl = null;
     this.popoverEl?.classList.remove('open');
     this.renderAll();
     if (notify) {
-      this.showSnackbar('已清空批注，可重新框选', 2200);
+      this.showSnackbar(t.cleared, 5000, undefined, this.getRestoreAction(t.undo));
     }
   }
 
@@ -1351,7 +1514,7 @@ class Point2AiOverlay {
     return h > 0 ? h + 28 : 74;
   }
 
-  private formatHoverLabel(el: Element, rect: DOMRect): string {
+  private formatHoverLabel(el: Element, rect: { width: number; height: number }): string {
     const tag = el.tagName.toLowerCase();
     const idPart = el.id ? `#${el.id}` : '';
     const firstClass =
@@ -1374,7 +1537,7 @@ class Point2AiOverlay {
       return;
     }
 
-    const rect = this.hoveredEl.getBoundingClientRect();
+    const rect = getViewportRect(this.hoveredEl);
     if (isRectOutsideViewport(rect, window.innerWidth, window.innerHeight)) {
       this.hoverBoxEl.style.display = 'none';
       this.hoverPillEl.style.display = 'none';
@@ -1481,8 +1644,8 @@ class Point2AiOverlay {
       this.dragMatchedEls = sourceEl && sourceEl.isConnected ? [sourceEl] : [];
       this.renderMatchHighlights();
 
-      const dir = describeDisplacement({ x: startX, y: startY }, { x: curX, y: curY }, 'px');
-      this.dragPillEl.textContent = `箭头移位 · ${dir}`;
+      const dir = describeDisplacement({ x: startX, y: startY }, { x: curX, y: curY }, 'px', locale);
+      this.dragPillEl.textContent = t.dragArrow(dir);
       this.dragPillEl.style.display = 'block';
 
       const pillW = this.dragPillEl.offsetWidth || 136;
@@ -1516,11 +1679,11 @@ class Point2AiOverlay {
     this.dragBoxEl.style.width = `${r.w}px`;
     this.dragBoxEl.style.height = `${r.h}px`;
 
-    this.dragMatchedEls = findElementsInRegion(document, r, this.hostEl);
+    this.dragMatchedEls = withFramesHittable(() => findElementsInRegion(document, r));
     this.renderMatchHighlights();
 
     const hitText =
-      this.dragMatchedEls.length > 0 ? ` · 命中 ${this.dragMatchedEls.length} 个组件` : '';
+      this.dragMatchedEls.length > 0 ? ` · ${t.dragHits(this.dragMatchedEls.length)}` : '';
     this.dragPillEl.textContent = `${r.w}×${r.h}${hitText}`;
     this.dragPillEl.style.display = 'block';
 
@@ -1540,11 +1703,10 @@ class Point2AiOverlay {
 
   private getItemSelectionViewportRect(item: AnnotatedItemDraft): RectPx | null {
     if (!item.selectionRect) return null;
-    const dx = item.scrollAtCapture ? window.scrollX - item.scrollAtCapture.x : 0;
-    const dy = item.scrollAtCapture ? window.scrollY - item.scrollAtCapture.y : 0;
+    const shift = this.getAnchorShift(item);
     return {
-      x: Math.round(item.selectionRect.x - dx),
-      y: Math.round(item.selectionRect.y - dy),
+      x: Math.round(item.selectionRect.x + shift.x),
+      y: Math.round(item.selectionRect.y + shift.y),
       w: item.selectionRect.w,
       h: item.selectionRect.h,
     };
@@ -1593,7 +1755,7 @@ class Point2AiOverlay {
 
     elementsToHighlight.forEach((el, idx) => {
       if (!el.isConnected) return;
-      const rect = el.getBoundingClientRect();
+      const rect = getViewportRect(el);
       if (isRectOutsideViewport(rect, window.innerWidth, window.innerHeight)) return;
 
       const node = document.createElement('div');
@@ -1618,7 +1780,7 @@ class Point2AiOverlay {
     });
 
     if (this.previewParentEl && this.previewParentEl.isConnected) {
-      const parentRect = this.previewParentEl.getBoundingClientRect();
+      const parentRect = getViewportRect(this.previewParentEl);
       if (!isRectOutsideViewport(parentRect, window.innerWidth, window.innerHeight)) {
         const parentNode = document.createElement('div');
         parentNode.className = 'p2a-parent-preview';
@@ -1643,10 +1805,10 @@ class Point2AiOverlay {
     const rects = item.elements
       .filter((el) => el.isConnected)
       .map((el) => {
-        const r = el.getBoundingClientRect();
+        const r = getViewportRect(el);
         return { x: r.left, y: r.top, w: r.width, h: r.height };
       });
-    const union = computeUnionRect(rects) ?? item.selectionRect;
+    const union = computeUnionRect(rects) ?? this.getItemSelectionViewportRect(item);
     if (!union) return null;
     return {
       left: union.x,
@@ -1762,15 +1924,14 @@ class Point2AiOverlay {
       nodes.box.style.width = `${rect.width}px`;
       nodes.box.style.height = `${rect.height}px`;
 
-      if (item.move) {
-        const dx = item.scrollAtCapture ? window.scrollX - item.scrollAtCapture.x : 0;
-        const dy = item.scrollAtCapture ? window.scrollY - item.scrollAtCapture.y : 0;
+      const move = this.getItemMove(item);
+      if (move) {
         this.populateArrowSvg(
           nodes.arrowSvg,
-          Math.round(item.move.from.x - dx),
-          Math.round(item.move.from.y - dy),
-          Math.round(item.move.to.x - dx),
-          Math.round(item.move.to.y - dy),
+          move.from.x,
+          move.from.y,
+          move.to.x,
+          move.to.y,
           false,
         );
         nodes.arrowSvg.style.display = 'block';
@@ -1791,10 +1952,10 @@ class Point2AiOverlay {
         trimmedNote ||
         (item.confirmed
           ? item.move
-            ? `移位 · ${describeDisplacement(item.move.from, item.move.to, 'px')}`
+            ? t.pinMove(describeDisplacement(item.move.from, item.move.to, 'px', locale))
             : item.elements.length > 1
-              ? `仅引用 · ${item.elements.length} 个组件`
-              : `仅引用 · ${item.target.selector}`
+              ? t.pinReference(t.componentCount(item.elements.length))
+              : t.pinReference(item.target.selector)
           : '');
       if (nodes.pinTipEl.textContent !== tipText) {
         nodes.pinTipEl.textContent = tipText;
@@ -1866,10 +2027,12 @@ class Point2AiOverlay {
   private buildRequestPayload(
     entries: ReadonlyArray<{ item: AnnotatedItemDraft; note: string }>,
   ): SubmitWebBatchRequest {
+    entries.forEach(({ item }) => this.refreshItemTarget(item));
     return {
       mode: 'web',
+      locale,
       context: {
-        url: window.location.href,
+        url: redactUrl(window.location.href),
         title: document.title || '',
         viewport: {
           width: window.innerWidth,
@@ -1878,12 +2041,7 @@ class Point2AiOverlay {
         },
         userAgent: navigator.userAgent,
       },
-      items: entries.map(({ item, note }) => ({
-        note,
-        target: item.elements.some((el) => el.isConnected)
-          ? this.captureDraftTarget(item.elements, item.selectionRect, item.move)
-          : item.target,
-      })),
+      items: entries.map(({ item, note }) => ({ note, target: item.target })),
     };
   }
 
@@ -1986,15 +2144,15 @@ class Point2AiOverlay {
         item.note.trim() ||
         (item.confirmed
           ? item.move
-            ? `移位（${describeDisplacement(item.move.from, item.move.to, 'px')}）`
-            : '（仅引用组件）'
-          : '（待补充修改说明）');
+            ? t.movedBy(describeDisplacement(item.move.from, item.move.to, 'px', locale))
+            : t.referenceOnly
+          : t.noteMissing);
 
       const metaEl = document.createElement('span');
       metaEl.className = 'p2a-list-meta';
       metaEl.textContent =
         item.elements.length > 1
-          ? `已引用 ${item.elements.length} 个组件 · ${item.target.selector}`
+          ? t.listReferences(item.elements.length, item.target.selector)
           : item.target.selector;
 
       copy.append(noteEl, metaEl);
@@ -2020,7 +2178,7 @@ class Point2AiOverlay {
       delBtn.type = 'button';
       delBtn.className = 'p2a-list-del';
       delBtn.textContent = '✕';
-      delBtn.title = '删除此条';
+      delBtn.title = t.deleteItem;
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.deleteItem(item.id);
@@ -2042,7 +2200,7 @@ class Point2AiOverlay {
     }
 
     if (targetItem.element.isConnected) {
-      const rect = targetItem.element.getBoundingClientRect();
+      const rect = getViewportRect(targetItem.element);
       if (isRectOutsideViewport(rect, window.innerWidth, window.innerHeight)) {
         targetItem.element.scrollIntoView({ block: 'center', inline: 'nearest' });
       }
@@ -2067,9 +2225,7 @@ class Point2AiOverlay {
 
     const payload = this.buildRequestPayload(effective);
     if (this.previewCodeEl) {
-      this.previewCodeEl.textContent = renderWebBatchMarkdownPreview(payload, {
-        attachScreenshot: this.attachScreenshot,
-      });
+      this.previewCodeEl.textContent = renderWebBatchText(payload);
     }
 
     if (this.previewSummaryEl) {
@@ -2091,14 +2247,18 @@ class Point2AiOverlay {
         noteEl.textContent =
           note ||
           (item.move
-            ? `移位（${describeDisplacement(item.move.from, item.move.to, 'px')}）`
-            : '（仅引用组件）');
+            ? t.movedBy(describeDisplacement(item.move.from, item.move.to, 'px', locale))
+            : t.referenceOnly);
 
         const metaEl = document.createElement('span');
         metaEl.className = 'p2a-preview-row-meta';
         metaEl.textContent =
           item.elements.length > 1
-            ? `引用 ${item.elements.length} 个组件 · ${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`
+            ? t.previewReferences(
+                item.elements.length,
+                item.target.selector,
+                `${item.target.rect.w}×${item.target.rect.h}`,
+              )
             : `${item.target.selector} · ${item.target.rect.w}×${item.target.rect.h}`;
 
         body.append(noteEl, metaEl);
@@ -2116,7 +2276,7 @@ class Point2AiOverlay {
     this.flushOpenPopoverBeforeSwitch();
     const effective = this.getEffectiveItems();
     if (effective.length === 0) {
-      this.showSnackbar('请先完成至少一条批注再预览');
+      this.showSnackbar(t.needItemToPreview);
       return;
     }
 
@@ -2139,16 +2299,47 @@ class Point2AiOverlay {
     this.flushOpenPopoverBeforeSwitch();
     const effective = this.getEffectiveItems();
     if (effective.length === 0) {
-      this.showSnackbar('请先完成至少一条批注再复制');
+      this.showSnackbar(t.needItemToCopy);
       return;
     }
 
-    const md = renderWebBatchMarkdownPreview(this.buildRequestPayload(effective), {
-      attachScreenshot: this.attachScreenshot,
-    });
-    const copied = await copyTextToClipboard(md);
+    await this.sources.whenSettled(SOURCE_WAIT_MS);
+    const copied = await copyTextToClipboard(
+      renderWebBatchText(this.buildRequestPayload(effective)),
+    );
+    if (copied) {
+      this.showSnackbar(t.copiedItems(effective.length));
+    } else {
+      this.offerManualCopy();
+    }
+  }
+
+  private offerManualCopy(): void {
+    this.openPreviewModal();
+    if (this.previewCodeEl) {
+      window.getSelection()?.selectAllChildren(this.previewCodeEl);
+    }
+    this.showSnackbar(t.copyBlocked, 5000);
+  }
+
+  private getRestoreAction(label: string): { label: string; run: () => void } | undefined {
+    if (this.lastBatch.length === 0) return undefined;
+    return { label, run: () => this.restoreLastBatch() };
+  }
+
+  /** Closes the picker after a hand-off. The drafts stay one click away in case it went wrong. */
+  private finishBatch(message: string): void {
+    this.setAsideItems();
+    this.popoverEl?.classList.remove('open');
+    this.renderAll();
+    this.deactivate(true);
     this.showSnackbar(
-      copied ? '已复制完整提示词到剪贴板' : '浏览器限制剪贴板写入，请打开「预览提示词」手动复制',
+      message,
+      6000,
+      () => {
+        if (!this.active) this.destroyHost();
+      },
+      this.getRestoreAction(t.continueEditing),
     );
   }
 
@@ -2163,7 +2354,7 @@ class Point2AiOverlay {
 
     if (this.listToggleBtnEl) {
       this.listToggleBtnEl.classList.toggle('has-items', totalCount > 0);
-      this.listToggleBtnEl.textContent = `已标 ${totalCount} 条 ▾`;
+      this.listToggleBtnEl.textContent = t.itemCount(totalCount);
       this.listToggleBtnEl.disabled = totalCount === 0;
     }
 
@@ -2186,8 +2377,30 @@ class Point2AiOverlay {
     if (this.submitBtnEl) {
       this.submitBtnEl.disabled = this.submitting || (confirmedCount === 0 && effectiveCount === 0);
       this.submitBtnEl.textContent = this.submitting
-        ? '提交中…'
-        : `提交 (${SUBMIT_SHORTCUT_LABEL})`;
+        ? t.working
+        : `${this.hubOnline ? t.submit : t.copy} (${SUBMIT_SHORTCUT_LABEL})`;
+      this.submitBtnEl.title = this.hubOnline
+        ? t.submitTitle
+        : t.copyTitle;
+    }
+    if (this.restoreBtnEl) {
+      this.restoreBtnEl.hidden = totalCount > 0 || this.lastBatch.length === 0;
+      this.restoreBtnEl.textContent = t.restore(this.lastBatch.length);
+    }
+    if (this.screenshotCheckboxEl) {
+      this.screenshotCheckboxEl.disabled = !this.hubOnline;
+    }
+    if (this.previewSubmitBtnEl) {
+      this.previewSubmitBtnEl.hidden = !this.hubOnline;
+    }
+    if (this.previewCopyBtnEl) {
+      this.previewCopyBtnEl.classList.toggle('p2a-btn-primary', !this.hubOnline);
+      this.previewCopyBtnEl.classList.toggle('p2a-btn-tonal', this.hubOnline);
+    }
+    if (this.previewSubEl) {
+      this.previewSubEl.textContent = this.hubOnline
+        ? t.previewSubOnline
+        : t.previewSubOffline;
     }
     if (this.clearBtnEl) {
       this.clearBtnEl.disabled = totalCount === 0 || this.submitting;
@@ -2206,13 +2419,26 @@ class Point2AiOverlay {
     this.renderHud();
   }
 
-  private showSnackbar(message: string, durationMs = 3800, onDismiss?: () => void): void {
+  private showSnackbar(
+    message: string,
+    durationMs = 3800,
+    onDismiss?: () => void,
+    action?: { label: string; run: () => void },
+  ): void {
     if (!this.snackbarEl) return;
     if (this.snackbarTimer !== null) {
       window.clearTimeout(this.snackbarTimer);
       this.snackbarTimer = null;
     }
     this.snackbarEl.textContent = message;
+    if (action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'p2a-snackbar-action';
+      button.textContent = action.label;
+      button.addEventListener('click', action.run);
+      this.snackbarEl.appendChild(button);
+    }
     this.snackbarEl.classList.add('show');
     this.snackbarTimer = window.setTimeout(() => {
       this.snackbarTimer = null;
@@ -2260,11 +2486,11 @@ class Point2AiOverlay {
     const payload = this.buildRequestPayload(effective);
     return {
       itemCount: effective.length,
-      url: window.location.href,
+      url: redactUrl(window.location.href),
       title: document.title || window.location.hostname || 'Untitled page',
       markdown:
         effective.length > 0
-          ? renderWebBatchMarkdownPreview(payload, { attachScreenshot: false })
+          ? renderWebBatchText(payload)
           : '',
       items: effective.map(({ item, note, index }) => ({
         index,
@@ -2283,40 +2509,27 @@ class Point2AiOverlay {
 
     const readyItems = this.items.filter((i) => i.confirmed);
     if (readyItems.length === 0) {
-      this.showSnackbar('请先框选区域或点击页面元素');
+      this.showSnackbar(t.needItemToSubmit);
       return;
     }
 
+    const expectedHub = this.hubOnline;
     this.submitting = true;
     this.renderHud();
 
     try {
+      const [health] = await Promise.all([
+        this.refreshHubState(),
+        this.sources.whenSettled(SOURCE_WAIT_MS),
+      ]);
       const payload = this.buildRequestPayload(
         readyItems.map((item) => ({ item, note: item.note })),
       );
 
-      const healthRes = (await chrome.runtime
-        .sendMessage<ExtensionMessage, HubHealthResponse>({
-          type: 'CHECK_HUB_HEALTH',
-        })
-        .catch(() => undefined)) as HubHealthResponse | undefined;
-
-      if (!healthRes || !healthRes.ok) {
-        const fallbackMarkdown = renderWebBatchMarkdownFallback(payload);
-        const copied = await copyTextToClipboard(fallbackMarkdown);
-        if (healthRes && healthRes.offline === false) {
-          const statusLabel = healthRes.status ? `HTTP ${healthRes.status}` : healthRes.error;
-          this.showSnackbar(
-            copied
-              ? `本地服务异常（${statusLabel}），仅复制了纯文本批注`
-              : `本地服务异常（${statusLabel}），且无法写入剪贴板`,
-            4500,
-          );
-        } else if (copied) {
-          this.showSnackbar('本地服务未启动，仅复制了纯文本批注（未保存无标注截图）', 4500);
-        } else {
-          this.showSnackbar('本地服务未启动，且无法写入剪贴板', 4500);
-        }
+      if (!health?.ok) {
+        const problem =
+          health && !health.offline ? t.hubBroken(health.error) : t.hubGone;
+        await this.copyInsteadOfSubmit(payload, expectedHub ? problem : undefined);
         return;
       }
 
@@ -2330,53 +2543,25 @@ class Point2AiOverlay {
         }
       }
 
-      const response = (await chrome.runtime.sendMessage<
-        ExtensionMessage,
-        SubmitBatchMessageResponse
-      >({
-        type: 'SUBMIT_BATCH',
-        payload,
-      })) as SubmitBatchMessageResponse | undefined;
+      const response = await chrome.runtime
+        .sendMessage<ExtensionMessage, SubmitBatchMessageResponse>({
+          type: 'SUBMIT_BATCH',
+          payload,
+        })
+        .catch(() => undefined);
 
-      if (response?.ok) {
-        let copied = response.data.clipboardCopied;
-        if (!copied) {
-          copied = await copyTextToClipboard(response.data.markdown);
-        }
-        this.items = [];
-        this.activeItemId = null;
-        this.popoverEl?.classList.remove('open');
-        this.renderAll();
-
-        const msg = screenshotFailed
-          ? '页面截图失败，已仅提交元素定位与纯文本批注'
-          : copied
-            ? `已提交 ${readyItems.length} 条批注并写入剪贴板`
-            : `已提交 ${readyItems.length} 条批注到 Hub`;
-
-        this.deactivate(true);
-        this.showSnackbar(msg, 4000, () => {
-          if (!this.active) this.destroyHost();
-        });
+      if (!response?.ok) {
+        await this.copyInsteadOfSubmit(
+          payload,
+          response && !response.offline ? t.submitFailed(response.error) : t.hubGone,
+        );
         return;
       }
 
-      const fallbackMarkdown = renderWebBatchMarkdownFallback(payload);
-      const copied = await copyTextToClipboard(fallbackMarkdown);
-
-      if (response && response.offline === false) {
-        const statusText = response.status ? `HTTP ${response.status}` : '请求失败';
-        this.showSnackbar(
-          copied
-            ? `提交失败（${statusText}：${response.error}），已复制纯文本批注到剪贴板`
-            : `提交失败（${statusText}：${response.error}）`,
-          4500,
-        );
-      } else if (copied) {
-        this.showSnackbar('本地服务未启动，仅复制了纯文本批注（未保存无标注截图）', 4500);
-      } else {
-        this.showSnackbar(response?.error ?? '提交失败且无法写入剪贴板', 4500);
-      }
+      const copied =
+        response.data.clipboardCopied || (await copyTextToClipboard(response.data.markdown));
+      const outcome = t.submitted(readyItems.length, copied);
+      this.finishBatch(screenshotFailed ? `${outcome}${t.screenshotFailed}` : outcome);
     } finally {
       this.submitting = false;
       if (this.active) {
@@ -2384,7 +2569,22 @@ class Point2AiOverlay {
       }
     }
   }
+
+  /** `problem` is set only when the user expected the Hub to take the batch. */
+  private async copyInsteadOfSubmit(
+    payload: SubmitWebBatchRequest,
+    problem?: string,
+  ): Promise<void> {
+    if (!(await copyTextToClipboard(renderWebBatchText(payload)))) {
+      this.offerManualCopy();
+      return;
+    }
+    const outcome = t.copiedItems(payload.items.length);
+    this.finishBatch(problem ? t.afterProblem(problem, outcome) : outcome);
+  }
 }
+
+const replySources = new SourceResolver();
 
 function buildReplyTargetFromElement(
   el: Element | null,
@@ -2392,21 +2592,16 @@ function buildReplyTargetFromElement(
   fallbackRect?: RectPx,
 ): WebTarget {
   if (el && el.isConnected) {
-    ensurePageProbeScript();
-    const r = el.getBoundingClientRect();
-    const rect: RectPx = {
-      x: Math.round(r.left),
-      y: Math.round(r.top),
-      w: Math.max(1, Math.round(r.width)),
-      h: Math.max(1, Math.round(r.height)),
-    };
-    const sourceLocation = probeElementSourceLocation(el);
+    const rect = toRectPx(getViewportRect(el));
+    const scope = buildScope(el);
+    const sourceLocation = replySources.locate(probeElementSource(el));
     return {
       kind: 'web',
       selector: buildCssSelector(el),
+      ...(scope ? { scope } : {}),
       breadcrumb: buildBreadcrumb(el),
       tagName: el.tagName.toLowerCase(),
-      rect,
+      rect: { ...rect, w: Math.max(1, rect.w), h: Math.max(1, rect.h) },
       textPreview: extractTextPreview(el),
       attributes: extractAttributes(el),
       computedStyles: extractComputedStyles(el),
@@ -2428,16 +2623,17 @@ function buildReplyTargetFromElement(
 async function submitAiOverlayReply(
   ctx: AiOverlayReplyContext,
 ): Promise<{ ok: boolean; message: string }> {
-  const target = buildReplyTargetFromElement(
-    ctx.element,
-    ctx.annotation.selector,
-    ctx.annotation.rect,
-  );
-  const note = `[回复 AI 标注 "${ctx.annotation.label}"] ${ctx.replyText}`;
+  const buildTarget = () =>
+    buildReplyTargetFromElement(ctx.element, ctx.annotation.selector, ctx.annotation.rect);
+  buildTarget();
+  await replySources.whenSettled(SOURCE_WAIT_MS);
+  const target = buildTarget();
+  const note = t.replyNote(ctx.annotation.label, ctx.replyText);
   const payload: SubmitWebBatchRequest = {
     mode: 'web',
+    locale,
     context: {
-      url: window.location.href,
+      url: redactUrl(window.location.href),
       title: document.title || window.location.hostname || 'Untitled page',
       viewport: {
         width: Math.max(1, Math.round(window.innerWidth)),
@@ -2462,17 +2658,16 @@ async function submitAiOverlayReply(
       if (!response.data.clipboardCopied) {
         await copyTextToClipboard(response.data.markdown);
       }
-      return { ok: true, message: `✓ 已回传给 Agent (${response.data.batch.id})` };
+      return { ok: true, message: t.replyDelivered(response.data.batch.id) };
     }
   } catch {
     // Fall through to clipboard fallback
   }
 
-  const fallbackMarkdown = renderWebBatchMarkdownFallback(payload);
-  const copied = await copyTextToClipboard(fallbackMarkdown);
+  const copied = await copyTextToClipboard(renderWebBatchText(payload));
   return copied
-    ? { ok: true, message: '✓ Hub 未启动，已复制回复提示词到剪贴板' }
-    : { ok: false, message: '回传失败且无法写入剪贴板' };
+    ? { ok: true, message: t.replyCopied }
+    : { ok: false, message: t.replyFailed };
 }
 
 (function initContentScript() {
@@ -2493,17 +2688,8 @@ async function submitAiOverlayReply(
     },
   });
 
-  ensureWebMcpScript();
-
-  // Bridge WebMCP (MAIN-world) tool calls to the isolated content script
-  document.addEventListener(WEBMCP_REQUEST_EVENT, (event) => {
-    const detail = (
-      event as CustomEvent<{
-        requestId?: string;
-        action?: 'push_overlay' | 'clear_overlay' | 'get_annotations';
-        payload?: Record<string, unknown>;
-      }>
-    ).detail;
+  const handleWebMcpRequest = (event: Event): void => {
+    const detail = (event as CustomEvent<WebMcpRequestDetail>).detail;
     if (!detail?.requestId || !detail.action) return;
 
     const reply = (ok: boolean, result?: unknown, error?: string) => {
@@ -2555,26 +2741,32 @@ async function submitAiOverlayReply(
     } catch (err) {
       reply(false, undefined, err instanceof Error ? err.message : String(err));
     }
-  });
+  };
 
-  let lastContextTarget: Element | null = null;
-  let lastContextAt = 0;
-
-  document.addEventListener(
-    'contextmenu',
-    (event) => {
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        !overlay.isInsideOverlay(target) &&
-        !aiOverlay.isInside(target)
-      ) {
-        lastContextTarget = target;
-        lastContextAt = Date.now();
+  void chrome.storage.local
+    .get(STORAGE_KEYS.webMcpBridge)
+    .then((stored) => {
+      if (stored[STORAGE_KEYS.webMcpBridge] === true) {
+        document.addEventListener(WEBMCP_REQUEST_EVENT, handleWebMcpRequest);
       }
-    },
-    true,
-  );
+    })
+    .catch(() => undefined);
+
+  trackContextTarget();
+  void loadLocale();
+
+  /** The Hub replays active overlays on every reconnect, and not every tab exposes its URL to
+   *  the background worker, so what applies here is decided here. */
+  const renderHubOverlay = (payload: AgentOverlayPayload): AiOverlayRenderResult => {
+    const active = aiOverlay.getActiveOverlay();
+    if (
+      !matchesOverlayUrlPattern(window.location.href, payload.urlPattern) ||
+      (active && active.createdAt >= payload.createdAt)
+    ) {
+      return { matchedCount: 0, unmatchedIds: [] };
+    }
+    return aiOverlay.renderOverlay(payload);
+  };
 
   // Pull any active AI overlay already waiting in Hub for this page URL
   void chrome.runtime
@@ -2584,7 +2776,7 @@ async function submitAiOverlayReply(
     })
     .then((res) => {
       if (res?.ok && res.overlays && res.overlays.length > 0) {
-        aiOverlay.renderOverlay(res.overlays[0]!);
+        renderHubOverlay(res.overlays[0]!);
       }
     })
     .catch(() => undefined);
@@ -2596,21 +2788,24 @@ async function submitAiOverlayReply(
     }
 
     if (msg.type === 'POINT2AI_TOGGLE') {
-      const active = overlay.toggle(msg.initialMode, msg.forceOpen);
-      const res: ToggleResponse = { ok: true, active };
-      sendResponse(res);
-      return false;
+      void loadLocale().then(() => {
+        const active = overlay.toggle(msg.initialMode, msg.forceOpen);
+        sendResponse({ ok: true, active } satisfies ToggleResponse);
+      });
+      return true;
     }
 
     if (msg.type === 'POINT2AI_ANNOTATE_CONTEXT_TARGET') {
-      const active = overlay.annotateContextTarget(lastContextTarget, lastContextAt);
-      const res: ToggleResponse = { ok: true, active };
-      sendResponse(res);
-      return false;
+      const target = getContextTarget();
+      void loadLocale().then(() => {
+        const active = overlay.annotateContextTarget(target);
+        sendResponse({ ok: true, active } satisfies ToggleResponse);
+      });
+      return true;
     }
 
     if (msg.type === 'POINT2AI_RENDER_AI_OVERLAY') {
-      const rendered = aiOverlay.renderOverlay(msg.overlay);
+      const rendered = renderHubOverlay(msg.overlay);
       const res: OverlayActionResponse = {
         ok: true,
         matchedCount: rendered.matchedCount,

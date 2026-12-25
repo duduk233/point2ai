@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Orders</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 32px; background: #f6f7f9; }
+    .panel { background: #fff; border: 1px solid #e5e6eb; border-radius: 10px; padding: 20px; margin-bottom: 20px; width: 760px; }
+    .row { display: flex; gap: 4px; }
+    button { padding: 8px 18px; border: 0; border-radius: 6px; background: #165dff; color: #fff; }
+    .tall { height: 1400px; }
+    iframe { border: 1px solid #ccc; width: 360px; height: 90px; }
+  </style>
+  <div class="panel">
+    <h2>Orders</h2>
+    <div class="row"><button class="ok">Approve</button><button class="sec">Save draft</button></div>
+  </div>
+  <div class="panel">
+    <form class="login" action="/session?token=url-secret-1&amp;step=2">
+      <input type="hidden" name="csrf" value="hidden-secret-2" />
+      <input class="pw" type="password" placeholder="Password" />
+    </form>
+  </div>
+  <div class="panel" id="root"></div>
+  <div class="panel">
+    <iframe id="fr" srcdoc="<button id='inner'>Inside iframe</button>"></iframe>
+    <x-btn id="xb"></x-btn>
+  </div>
+  <div class="tall panel">Long content</div>
+  <script>
+    customElements.define(
+      'x-btn',
+      class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({ mode: 'open' }).innerHTML =
+            '<button id="shadow-inner" style="padding:10px">Inside shadow root</button>';
+        }
+      },
+    );
+  </script>
+  <script src="/app.js"></script>
+</html>

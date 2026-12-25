@@ -15,6 +15,8 @@ declare namespace chrome {
 
     function getURL(path: string): string;
 
+    function getPlatformInfo(): Promise<{ os: string }>;
+
     function sendMessage<TReq = unknown, TRes = unknown>(message: TReq): Promise<TRes>;
 
     const onInstalled: {
@@ -43,6 +45,26 @@ declare namespace chrome {
     };
   }
 
+  namespace i18n {
+    function getUILanguage(): string;
+  }
+
+  namespace dom {
+    function openOrClosedShadowRoot(element: HTMLElement): ShadowRoot | null;
+  }
+
+  namespace alarms {
+    interface Alarm {
+      name: string;
+    }
+
+    function create(name: string, info: { periodInMinutes: number }): Promise<void>;
+
+    const onAlarm: {
+      addListener(callback: (alarm: Alarm) => void): void;
+    };
+  }
+
   namespace tabs {
     interface Tab {
       id?: number;
@@ -50,6 +72,7 @@ declare namespace chrome {
       url?: string;
       title?: string;
       active?: boolean;
+      discarded?: boolean;
     }
 
     function query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
@@ -70,6 +93,7 @@ declare namespace chrome {
     function executeScript(injection: {
       target: InjectionTarget;
       files?: string[];
+      world?: 'ISOLATED' | 'MAIN';
     }): Promise<unknown[]>;
   }
 
@@ -77,9 +101,14 @@ declare namespace chrome {
     interface StorageArea {
       get(keys?: string | string[] | Record<string, unknown>): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string | string[]): Promise<void>;
     }
 
     const local: StorageArea;
+
+    const onChanged: {
+      addListener(callback: (changes: Record<string, unknown>, area: string) => void): void;
+    };
   }
 
   namespace commands {

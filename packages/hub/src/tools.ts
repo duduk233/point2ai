@@ -6,6 +6,7 @@ import {
   type BatchStatus,
   type BatchSummary,
 } from '@point2ai/protocol';
+import { systemLocale, tr } from './locale.js';
 import type { BatchStore } from './store.js';
 
 export interface HubHealthInfo {
@@ -13,6 +14,8 @@ export interface HubHealthInfo {
   port: number;
   homeDir: string;
   openCount: number;
+  /** Absent on Hubs older than this field. */
+  pid?: number;
 }
 
 export async function fetchHubHealth(port: number, timeoutMs = 1000): Promise<HubHealthInfo | null> {
@@ -61,14 +64,19 @@ export interface BatchToolService {
 export function createBatchToolService(store: BatchStore): BatchToolService {
   return {
     async getLatest(args) {
-      const batch = await store.getLatest({
-        mode: args.mode,
-        onlyOpen: args.onlyOpen === true,
-      });
-      if (!batch) {
-        return { found: false, markdown: '暂无匹配的 point2ai 批注记录。' };
+      // Default to open batches: handing an agent finished work makes it redo the change.
+      const onlyOpen = args.onlyOpen !== false;
+      const batch = await store.getLatest({ mode: args.mode, onlyOpen });
+      if (batch) {
+        return { found: true, batch, markdown: formatBatchMarkdown(batch) };
       }
-      return { found: true, batch, markdown: formatBatchMarkdown(batch) };
+      const handled = onlyOpen ? await store.getLatest({ mode: args.mode }) : null;
+      return {
+        found: false,
+        markdown: handled
+          ? tr(`当前没有待处理的 point2ai 批注。最近一批 \`${handled.id}\` 已标记为完成；如需回看，请传 onlyOpen: false。`, `There are no open point2ai annotations. The latest batch \`${handled.id}\` is already resolved; pass onlyOpen: false to look at it.`)
+          : tr('暂无匹配的 point2ai 批注记录。', 'No matching point2ai annotations.'),
+      };
     },
 
     async listBatches(args) {
@@ -85,7 +93,7 @@ export function createBatchToolService(store: BatchStore): BatchToolService {
       return {
         count: summaries.length,
         summaries,
-        markdown: formatBatchListMarkdown(summaries),
+        markdown: formatBatchListMarkdown(summaries, systemLocale()),
       };
     },
 
@@ -107,7 +115,7 @@ export function createBatchToolService(store: BatchStore): BatchToolService {
       if (!updated) {
         return {
           resolved: false,
-          message: cleanId ? `Batch not found: ${cleanId}` : '当前没有可标记为已处理的批注批次。',
+          message: cleanId ? `Batch not found: ${cleanId}` : tr('当前没有可标记为已处理的批注批次。', 'There is no open batch to resolve.'),
         };
       }
       return {

@@ -1,13 +1,17 @@
 import {
   buildLiveImagePreviewMarkdown,
   copyTextToClipboard,
+  tr,
   type AnnotatedImageResult,
   type ImageAnnotationDraft,
 } from '@point2ai/annotator';
 
-export { buildLiveImagePreviewMarkdown, copyTextToClipboard as copyTextSafe };
+export { buildLiveImagePreviewMarkdown, copyTextToClipboard as copyTextSafe, tr };
 export type LiveAnnotationDraftItem = ImageAnnotationDraft;
-export const DEFAULT_ANNOTATED_IMAGE_CAPTION = '请按图中的文字标注修改对应区域。';
+export const DEFAULT_ANNOTATED_IMAGE_CAPTION = tr(
+  '请按图中的文字标注修改对应区域。',
+  'Change the marked regions as described by the text in the image.',
+);
 
 export interface LightboxImageInfo {
   dialog: HTMLElement;
