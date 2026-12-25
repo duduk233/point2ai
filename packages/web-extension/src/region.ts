@@ -1,4 +1,11 @@
 import type { RectPx } from '@point2ai/protocol';
+import {
+  getComposedParent,
+  getFrameDocument,
+  pickElementAt,
+  toFramePoint,
+  walkComposedTree,
+} from './dom-tree.js';
 
 export interface RegionCandidateNode {
   id: number;
@@ -303,12 +310,39 @@ function computeElementSemanticScore(el: Element): number {
   return score;
 }
 
+/** A drag that stays inside one same-origin iframe is about that frame's content. */
+function findEnclosingFrame(
+  doc: Document,
+  sel: RectPx,
+): { doc: Document; rect: RectPx } | null {
+  for (const frame of Array.from(doc.querySelectorAll('iframe, frame'))) {
+    const r = frame.getBoundingClientRect();
+    const slack = 8;
+    if (
+      sel.x < r.left - slack ||
+      sel.y < r.top - slack ||
+      sel.x + sel.w > r.right + slack ||
+      sel.y + sel.h > r.bottom + slack
+    ) {
+      continue;
+    }
+    const inner = getFrameDocument(frame);
+    if (!inner) continue;
+    const start = toFramePoint(frame, sel.x, sel.y);
+    const end = toFramePoint(frame, sel.x + sel.w, sel.y + sel.h);
+    return { doc: inner, rect: normalizeDragRect(start.x, start.y, end.x, end.y) };
+  }
+  return null;
+}
+
 export function findElementsInRegion(
   doc: Document,
   selectionRect: RectPx,
-  hostEl: Element | null,
   maxRefs = 32,
 ): Element[] {
+  const frame = findEnclosingFrame(doc, selectionRect);
+  if (frame) return findElementsInRegion(frame.doc, frame.rect, maxRefs);
+
   const root = doc.body || doc.documentElement;
   if (!root) return [];
 
@@ -317,56 +351,42 @@ export function findElementsInRegion(
   const idByElement = new Map<Element, number>();
   let nextId = 1;
 
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  let current: Node | null = walker.nextNode();
-  while (current) {
-    const el = current as Element;
-    if (hostEl && (el === hostEl || hostEl.contains(el))) {
-      current = walker.nextNode();
+  for (const el of walkComposedTree(root)) {
+    const tag = el.tagName.toLowerCase();
+    if (SKIP_TAGS.has(tag) || SVG_SHAPE_TAGS.has(tag)) continue;
+
+    // Geometry first: it rules out most of a long page before the costlier style lookup.
+    const box = el.getBoundingClientRect();
+    if (box.width < 4 || box.height < 4) continue;
+    const rect: RectPx = {
+      x: Math.round(box.left),
+      y: Math.round(box.top),
+      w: Math.round(box.width),
+      h: Math.round(box.height),
+    };
+    if (intersectionArea(selectionRect, rect) <= 0) continue;
+
+    const style = doc.defaultView?.getComputedStyle(el);
+    if (
+      style &&
+      (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')
+    ) {
       continue;
     }
 
-    const tag = el.tagName.toLowerCase();
-    if (!SKIP_TAGS.has(tag) && !SVG_SHAPE_TAGS.has(tag)) {
-      const style = doc.defaultView?.getComputedStyle(el);
-      const hidden =
-        style &&
-        (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0');
-      if (!hidden) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width >= 4 && rect.height >= 4) {
-          const id = nextId++;
-          idByElement.set(el, id);
-          elementById.set(id, el);
+    const id = nextId++;
+    idByElement.set(el, id);
+    elementById.set(id, el);
 
-          let parentId: number | null = null;
-          let parent = el.parentElement;
-          while (parent) {
-            const pid = idByElement.get(parent);
-            if (pid !== undefined) {
-              parentId = pid;
-              break;
-            }
-            parent = parent.parentElement;
-          }
-
-          nodes.push({
-            id,
-            parentId,
-            tagName: tag,
-            rect: {
-              x: Math.round(rect.left),
-              y: Math.round(rect.top),
-              w: Math.round(rect.width),
-              h: Math.round(rect.height),
-            },
-            semanticScore: computeElementSemanticScore(el),
-          });
-        }
+    let parentId: number | null = null;
+    for (let parent = getComposedParent(el); parent; parent = getComposedParent(parent)) {
+      const pid = idByElement.get(parent);
+      if (pid !== undefined) {
+        parentId = pid;
+        break;
       }
     }
-
-    current = walker.nextNode();
+    nodes.push({ id, parentId, tagName: tag, rect, semanticScore: computeElementSemanticScore(el) });
   }
 
   const chosenIds = selectRegionCandidates(
@@ -388,10 +408,10 @@ export function findElementsInRegion(
   }
 
   // Fallback to center element hit if dragged area didn't cleanly contain any child
-  const cx = selectionRect.x + selectionRect.w / 2;
-  const cy = selectionRect.y + selectionRect.h / 2;
-  const fallback = doc
-    .elementsFromPoint(cx, cy)
-    .find((el) => el !== hostEl && el.tagName !== 'HTML' && !hostEl?.contains(el));
+  const fallback = pickElementAt(
+    doc,
+    selectionRect.x + selectionRect.w / 2,
+    selectionRect.y + selectionRect.h / 2,
+  );
   return fallback ? [fallback] : [];
 }

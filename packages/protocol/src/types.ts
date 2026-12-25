@@ -1,3 +1,5 @@
+import type { Locale } from './locale.js';
+
 export type AnnotationMode = 'web' | 'image';
 
 export type BatchStatus = 'open' | 'resolved';
@@ -35,15 +37,35 @@ export interface WebMoveIntent {
 }
 
 export interface SourceLocation {
-  file: string;
+  /** Absent when only the component name could be recovered (e.g. production builds). */
+  file?: string;
   line?: number;
   column?: number;
   componentName?: string;
   framework?: string;
 }
 
+/** One boundary a document-level selector cannot cross. */
+export interface WebScopeStep {
+  kind: 'iframe' | 'shadow';
+  /** Selector of the <iframe> or shadow host, resolved inside the previous step. */
+  selector: string;
+  /** Document URL, for iframes only. */
+  url?: string;
+}
+
+/** Closest element enclosing every referenced element; layout such as `gap` is defined here. */
+export interface WebContainerInfo {
+  selector: string;
+  tagName: string;
+  computedStyles?: Record<string, string>;
+  sourceLocation?: SourceLocation;
+}
+
 export interface WebElementReference {
   selector: string;
+  /** Outermost first. Absent when the element lives directly in the page document. */
+  scope?: WebScopeStep[];
   breadcrumb: string[];
   tagName: string;
   rect: RectPx;
@@ -56,6 +78,7 @@ export interface WebElementReference {
 
 export interface WebTarget extends WebElementReference {
   kind: 'web';
+  container?: WebContainerInfo;
   selectionRect?: RectPx;
   references?: WebElementReference[];
   move?: WebMoveIntent;
@@ -117,6 +140,8 @@ export interface ImageContext {
 interface AnnotationBatchBase {
   id: string;
   version: 1;
+  /** Language the prompt is written in. */
+  locale?: Locale;
   status: BatchStatus;
   createdAt: string;
   updatedAt: string;
@@ -163,6 +188,7 @@ export interface SubmitImageItemInput {
 
 export interface SubmitWebBatchRequest {
   mode: 'web';
+  locale?: Locale;
   context: Omit<WebContext, 'cleanScreenshotPath'>;
   items: SubmitWebItemInput[];
   cleanScreenshotBase64?: string;
@@ -170,6 +196,7 @@ export interface SubmitWebBatchRequest {
 
 export interface SubmitImageBatchRequest {
   mode: 'image';
+  locale?: Locale;
   context: Omit<ImageContext, 'originalImagePath' | 'indexImagePath'>;
   items: SubmitImageItemInput[];
   originalImageBase64: string;

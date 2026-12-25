@@ -7,6 +7,8 @@ import {
 import {
   copyTextToClipboard,
   mountImageAnnotator,
+  tr,
+  uiLocale,
   type ImageAnnotatorHandle,
 } from './canvas.js';
 
@@ -70,10 +72,10 @@ function blobToDataUrl(blob: Blob): Promise<string> {
       if (typeof reader.result === 'string') {
         resolve(reader.result);
       } else {
-        reject(new Error('无法读取图片数据'));
+        reject(new Error(tr('无法读取图片数据', 'Could not read the image data')));
       }
     };
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+    reader.onerror = () => reject(reader.error ?? new Error(tr('读取文件失败', 'Could not read the file')));
     reader.readAsDataURL(blob);
   });
 }
@@ -82,7 +84,7 @@ function decodeHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('无法解码图片内容'));
+    img.onerror = () => reject(new Error(tr('无法解码图片内容', 'Could not decode the image')));
     img.src = src;
   });
 }
@@ -113,7 +115,7 @@ async function submitBatchToHub(payload: SubmitImageBatchRequest): Promise<{ mes
   });
   const data = (await res.json()) as Partial<SubmitBatchResponse> & { error?: string };
   if (!res.ok || !data.ok || !data.batch || !data.markdown) {
-    throw new Error(data.error || `提交失败 (HTTP ${res.status})`);
+    throw new Error(data.error || tr(`提交失败 (HTTP ${res.status})`, `Submit failed (HTTP ${res.status})`));
   }
 
   let copied = Boolean(data.clipboardCopied);
@@ -126,15 +128,15 @@ async function submitBatchToHub(payload: SubmitImageBatchRequest): Promise<{ mes
     quickCloseTimer = window.setTimeout(() => window.close(), 650);
     return {
       message: copied
-        ? '已提交批注并复制提示词，窗口即将自动关闭…'
-        : '已提交批注，窗口即将自动关闭…',
+        ? tr('已提交批注并复制提示词，窗口即将自动关闭…', 'Submitted and copied the prompt. This window closes shortly…')
+        : tr('已提交批注，窗口即将自动关闭…', 'Submitted. This window closes shortly…'),
     };
   }
 
   return {
     message: copied
-      ? `已提交批注 (${data.batch.id}) 并复制提示词`
-      : `已提交批注 (${data.batch.id})`,
+      ? tr(`已提交批注 (${data.batch.id}) 并复制提示词`, `Submitted (${data.batch.id}) and copied the prompt`)
+      : tr(`已提交批注 (${data.batch.id})`, `Submitted (${data.batch.id})`),
   };
 }
 
@@ -150,7 +152,7 @@ async function openImageInCanvas(
 
   const img = await decodeHtmlImage(normalizedUrl);
   if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
-    throw new Error('图片尺寸无效');
+    throw new Error(tr('图片尺寸无效', 'The image has no valid size'));
   }
 
   const isPng = alreadyPng ?? normalizedUrl.startsWith('data:image/png;');
@@ -173,22 +175,22 @@ async function openImageInCanvas(
     originalPngBase64,
     naturalSizeHint: { width: img.naturalWidth, height: img.naturalHeight },
     leftAction: {
-      label: '← 工作台',
-      title: '返回 point2ai 工作台',
+      label: tr('← 工作台', '← Workbench'),
+      title: tr('返回 point2ai 工作台', 'Back to the point2ai workbench'),
       onClick: () => {
         window.location.href = '/';
       },
     },
     secondaryLeftAction: {
-      label: '换图',
-      title: '选择本地新图片',
+      label: tr('换图', 'Change image'),
+      title: tr('选择本地新图片', 'Choose another local image'),
       onClick: () => fileInput.click(),
     },
     actions: [
       {
         id: 'submit',
-        label: '提交批注',
-        previewLabel: `提交批注 (${SUBMIT_SHORTCUT})`,
+        label: tr('提交批注', 'Submit'),
+        previewLabel: tr(`提交批注 (${SUBMIT_SHORTCUT})`, `Submit (${SUBMIT_SHORTCUT})`),
         variant: 'primary',
         isPrimarySubmit: true,
         showItemCount: true,
@@ -197,7 +199,7 @@ async function openImageInCanvas(
     ],
   });
 
-  activeHandle.showSnackbar(`已载入图片 (${img.naturalWidth}×${img.naturalHeight})`);
+  activeHandle.showSnackbar(tr(`已载入图片 (${img.naturalWidth}×${img.naturalHeight})`, `Image loaded (${img.naturalWidth}×${img.naturalHeight})`));
 }
 
 async function loadImageBlob(
@@ -210,7 +212,7 @@ async function loadImageBlob(
     const isPng = blob.type === 'image/png' || dataUrl.startsWith('data:image/png;');
     await openImageInCanvas(dataUrl, source, sourceLabel, isPng);
   } catch (err) {
-    showNotice(err instanceof Error ? err.message : '载入图片失败');
+    showNotice(err instanceof Error ? err.message : tr('载入图片失败', 'Could not load the image'));
   }
 }
 
@@ -221,11 +223,11 @@ async function loadStagedImageFromQuery(): Promise<void> {
   try {
     const res = await fetch(`/api/staging/${encodeURIComponent(stageId)}`);
     if (!res.ok) {
-      throw new Error(`无法读取暂存截图 (${res.status})`);
+      throw new Error(tr(`无法读取暂存截图 (${res.status})`, `Could not read the captured screenshot (${res.status})`));
     }
     const data = (await res.json()) as Partial<StagingResponse>;
     if (!data.imageBase64) {
-      throw new Error('暂存截图响应缺少 imageBase64');
+      throw new Error(tr('暂存截图响应缺少 imageBase64', 'The captured screenshot has no image data'));
     }
     await openImageInCanvas(
       data.imageBase64,
@@ -233,13 +235,13 @@ async function loadStagedImageFromQuery(): Promise<void> {
       data.label || 'Screen Capture',
     );
   } catch (err) {
-    showNotice(err instanceof Error ? err.message : '加载暂存截图失败');
+    showNotice(err instanceof Error ? err.message : tr('加载暂存截图失败', 'Could not load the captured screenshot'));
   }
 }
 
 async function readClipboardImageManually(): Promise<void> {
   if (!navigator.clipboard?.read) {
-    showNotice(`当前浏览器不支持按钮读取剪贴板，请直接按 ${PASTE_SHORTCUT} 粘贴`);
+    showNotice(tr(`当前浏览器不支持按钮读取剪贴板，请直接按 ${PASTE_SHORTCUT} 粘贴`, `This browser cannot read the clipboard from a button. Press ${PASTE_SHORTCUT} instead`));
     return;
   }
   try {
@@ -252,12 +254,18 @@ async function readClipboardImageManually(): Promise<void> {
         return;
       }
     }
-    showNotice('剪贴板中未检测到图片');
+    showNotice(tr('剪贴板中未检测到图片', 'There is no image on the clipboard'));
   } catch {
-    showNotice(`请直接按 ${PASTE_SHORTCUT} 粘贴剪贴板截图`);
+    showNotice(tr(`请直接按 ${PASTE_SHORTCUT} 粘贴剪贴板截图`, `Press ${PASTE_SHORTCUT} to paste the screenshot`));
   }
 }
 
+if (uiLocale === 'zh') {
+  document.documentElement.lang = 'zh-CN';
+  for (const el of document.querySelectorAll<HTMLElement>('[data-zh]')) {
+    el.textContent = el.dataset.zh!;
+  }
+}
 emptyPasteKbd.textContent = PASTE_SHORTCUT;
 btnBrowseEmpty.addEventListener('click', () => fileInput.click());
 btnPasteEmpty.addEventListener('click', () => void readClipboardImageManually());
@@ -314,7 +322,7 @@ canvasStage.addEventListener('drop', (e) => {
   if (!files || files.length === 0) return;
   const imageFile = Array.from(files).find((f) => f.type.startsWith('image/'));
   if (!imageFile) {
-    showNotice('请拖入图片文件 (PNG / JPEG / WebP)');
+    showNotice(tr('请拖入图片文件 (PNG / JPEG / WebP)', 'Drop an image file (PNG / JPEG / WebP)'));
     return;
   }
   void loadImageBlob(imageFile, 'file', imageFile.name);

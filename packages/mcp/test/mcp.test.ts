@@ -7,6 +7,8 @@ import test from 'node:test';
 import { BatchStore, encodePng } from '@point2ai/hub';
 import { createMcpServer } from '../src/index.js';
 
+process.env.POINT2AI_LANG = 'zh';
+
 function makePng(r: number, g: number, b: number): Buffer {
   const pixels = new Uint8Array(8 * 8 * 3);
   for (let i = 0; i < pixels.length; i += 3) {
@@ -200,13 +202,17 @@ test('MCP stdio server completes NDJSON initialize, tools/list, and tools/call r
       const resolveText = (resolveRes.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
       assert.match(resolveText, /resolved/);
 
-      // Subsequent get_latest with onlyOpen=true should report empty
-      const afterResolve = await client.request('tools/call', {
-        name: 'point2ai_get_latest',
-        arguments: { onlyOpen: true },
-      });
-      const afterText = (afterResolve.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
-      assert.match(afterText, /暂无匹配的批注记录/);
+      // Finished work is not handed out again unless the caller asks for it
+      const latestText = async (args: Record<string, unknown>) => {
+        const res = await client.request('tools/call', { name: 'point2ai_get_latest', arguments: args });
+        return (res.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
+      };
+      for (const args of [{}, { onlyOpen: true }]) {
+        const text = await latestText(args);
+        assert.match(text, /当前没有待处理的 point2ai 批注/);
+        assert.doesNotMatch(text, /修改要求/);
+      }
+      assert.match(await latestText({ onlyOpen: false }), /修改要求/);
     } finally {
       server.stop();
       input.end();

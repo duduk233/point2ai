@@ -1,0 +1,11 @@
+{
+  "extensionName": {
+    "message": "point2ai: UI Annotator for AI coding"
+  },
+  "extensionDescription": {
+    "message": "Point at any element on a page, say what to change, and get a prompt with selectors, styles and source hints for your AI tool."
+  },
+  "commandTogglePicker": {
+    "message": "Start or stop annotating the page"
+  }
+}

@@ -1,28 +1,32 @@
 {
   "manifest_version": 3,
-  "name": "point2ai — UI Annotator",
-  "version": "0.1.0",
-  "description": "In-place UI annotation tool for AI coding assistants",
-  "permissions": ["activeTab", "scripting", "storage", "clipboardWrite", "contextMenus"],
-  "host_permissions": ["http://127.0.0.1/*"],
+  "name": "__MSG_extensionName__",
+  "version": "0.2.0",
+  "description": "__MSG_extensionDescription__",
+  "default_locale": "en",
+  "minimum_chrome_version": "114",
+  "permissions": ["activeTab", "scripting", "storage", "clipboardWrite", "contextMenus", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*", "*://*.localhost/*"],
   "commands": {
     "toggle-picker": {
       "suggested_key": {
         "default": "Alt+Shift+P"
       },
-      "description": "Toggle point2ai UI picker"
+      "description": "__MSG_commandTogglePicker__"
     }
   },
-  "web_accessible_resources": [
-    {
-      "resources": ["page-probe.js", "webmcp.js"],
-      "matches": ["<all_urls>"]
-    }
-  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*", "*://*.localhost/*"],
+      "js": ["context-tracker.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_icon": {

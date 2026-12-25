@@ -2,6 +2,12 @@ import AppKit
 import Carbon
 import Foundation
 
+/// Same order as the CLI: POINT2AI_LANG first, then the language macOS shows its own menus in.
+private let usesChinese = (ProcessInfo.processInfo.environment["POINT2AI_LANG"]
+  ?? Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("zh")
+
+private func tr(_ zh: String, _ en: String) -> String { usesChinese ? zh : en }
+
 struct HotkeySpec {
   let raw: String
   let normalized: String
@@ -223,12 +229,12 @@ final class HotkeyApp: NSObject, NSApplicationDelegate {
       } else {
         button.title = "P2A"
       }
-      button.toolTip = "point2ai · 全局截屏批注 (\(hotkeySpec.symbol))"
+      button.toolTip = tr("point2ai · 全局截屏批注 (\(hotkeySpec.symbol))", "point2ai · Capture and annotate (\(hotkeySpec.symbol))")
     }
 
     let menu = NSMenu()
     let captureItem = NSMenuItem(
-      title: "截屏并批注 (\(hotkeySpec.symbol))",
+      title: tr("截屏并批注 (\(hotkeySpec.symbol))", "Capture and annotate (\(hotkeySpec.symbol))"),
       action: #selector(handleMenuCapture),
       keyEquivalent: ""
     )
@@ -236,7 +242,7 @@ final class HotkeyApp: NSObject, NSApplicationDelegate {
     menu.addItem(captureItem)
 
     let workbenchItem = NSMenuItem(
-      title: "打开工作台",
+      title: tr("打开工作台", "Open workbench"),
       action: #selector(handleOpenWorkbench),
       keyEquivalent: ""
     )
@@ -244,7 +250,7 @@ final class HotkeyApp: NSObject, NSApplicationDelegate {
     menu.addItem(workbenchItem)
 
     let canvasItem = NSMenuItem(
-      title: "打开图像画布",
+      title: tr("打开图像画布", "Open image canvas"),
       action: #selector(handleOpenCanvas),
       keyEquivalent: ""
     )
@@ -254,7 +260,7 @@ final class HotkeyApp: NSObject, NSApplicationDelegate {
     menu.addItem(NSMenuItem.separator())
 
     let hintItem = NSMenuItem(
-      title: "全局热键：\(hotkeySpec.normalized) (\(hotkeySpec.symbol))",
+      title: tr("全局热键：\(hotkeySpec.normalized) (\(hotkeySpec.symbol))", "Hotkey: \(hotkeySpec.normalized) (\(hotkeySpec.symbol))"),
       action: nil,
       keyEquivalent: ""
     )
@@ -262,7 +268,7 @@ final class HotkeyApp: NSObject, NSApplicationDelegate {
     menu.addItem(hintItem)
 
     let quitItem = NSMenuItem(
-      title: "退出 point2ai 热键",
+      title: tr("退出 point2ai 热键", "Quit point2ai hotkey"),
       action: #selector(handleQuit),
       keyEquivalent: "q"
     )

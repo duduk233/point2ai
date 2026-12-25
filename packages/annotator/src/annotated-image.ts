@@ -1,4 +1,5 @@
 import { describeDisplacement } from '@point2ai/protocol';
+import { tr } from './i18n.ts';
 import type { ImageAnnotationDraft } from './canvas.ts';
 
 export type ImageDeliveryMode = 'annotated-image' | 'structured-text';
@@ -58,7 +59,7 @@ function drawOnCanvas(
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建画布上下文');
+  if (!ctx) throw new Error(tr('无法创建画布上下文', 'Could not create a canvas context'));
 
   ctx.drawImage(source, 0, 0, w, h);
 
@@ -88,7 +89,12 @@ function drawOnCanvas(
         : undefined;
     const note =
       rawNote ||
-      (arrow ? `移至此处（${describeDisplacement(arrow.from, arrow.to)}）` : '');
+      (arrow
+        ? tr(
+            `移至此处（${describeDisplacement(arrow.from, arrow.to)}）`,
+            `Move here (${describeDisplacement(arrow.from, arrow.to, 'px', 'en')})`,
+          )
+        : '');
 
     ctx.save();
     // 1. Draw box, arrow, or point marker
@@ -232,7 +238,7 @@ export async function renderAnnotatedImageFromUrl(
     new Promise((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (!blob) {
-          reject(new Error('无法导出带标注 PNG 图片'));
+          reject(new Error(tr('无法导出带标注 PNG 图片', 'Could not export the marked PNG')));
           return;
         }
         resolve({
@@ -254,7 +260,7 @@ export async function renderAnnotatedImageFromUrl(
   }
 
   const res = await fetch(src);
-  if (!res.ok) throw new Error(`读取图片失败 (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(tr(`读取图片失败 (HTTP ${res.status})`, `Could not read the image (HTTP ${res.status})`));
   const bitmap = await createImageBitmap(await res.blob());
   try {
     return await toResult(drawOnCanvas(bitmap, bitmap.width, bitmap.height, items));

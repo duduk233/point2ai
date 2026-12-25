@@ -1,3 +1,5 @@
+export * from './locale.js';
+export * from './redact.js';
 export * from './types.js';
 export * from './validation.js';
 export * from './draft.js';

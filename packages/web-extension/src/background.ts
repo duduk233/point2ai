@@ -15,25 +15,41 @@ import {
   type SubmitBatchMessageResponse,
   type ToggleResponse,
 } from './messages.js';
-import { RESTRICTED_PAGE_GUIDANCE, formatToggleError, isRestrictedPageUrl } from './utils.js';
+import { loadLocale, t } from './i18n.js';
+import { formatToggleError, isRestrictedPageUrl } from './utils.js';
 
 const MENU_BOX_ANNOTATE_ID = 'point2ai-box-annotate';
 const MENU_ELEMENT_ANNOTATE_ID = 'point2ai-element-annotate';
+const STREAM_ALARM = 'point2ai-overlay-stream';
 
-function registerContextMenus(): void {
+const MENU_CONTEXTS = [
+  'page',
+  'frame',
+  'selection',
+  'link',
+  'image',
+  'video',
+  'audio',
+  'editable',
+];
+
+async function registerContextMenus(): Promise<void> {
   if (!chrome.contextMenus) return;
+  await loadLocale();
+  // Startup events can overlap, and a second create of the same id is harmless.
+  const ignoreDuplicate = () => void chrome.runtime.lastError;
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
     chrome.contextMenus.create({
       id: MENU_BOX_ANNOTATE_ID,
-      title: '框选 / 批注当前页面',
-      contexts: ['page', 'selection', 'link', 'image', 'editable', 'frame'],
-    });
+      title: t.menuAnnotatePage,
+      contexts: MENU_CONTEXTS,
+    }, ignoreDuplicate);
     chrome.contextMenus.create({
       id: MENU_ELEMENT_ANNOTATE_ID,
-      title: '批注此元素',
-      contexts: ['page', 'selection', 'link', 'image', 'editable'],
-    });
+      title: t.menuAnnotateElement,
+      contexts: MENU_CONTEXTS,
+    }, ignoreDuplicate);
   });
 }
 
@@ -46,13 +62,28 @@ async function getHubPort(): Promise<number> {
   }
 }
 
+async function injectPicker(tabId: number): Promise<void> {
+  const stored = await chrome.storage.local
+    .get(STORAGE_KEYS.webMcpBridge)
+    .catch(() => ({}) as Record<string, unknown>);
+  const pageScripts = ['page-probe.js'];
+  if (stored[STORAGE_KEYS.webMcpBridge] === true) pageScripts.push('webmcp.js');
+
+  // Injected by the browser rather than through a <script> tag, so page CSP cannot block it.
+  // Losing it only costs source locations, so the picker still starts.
+  await chrome.scripting
+    .executeScript({ target: { tabId }, files: pageScripts, world: 'MAIN' })
+    .catch(() => undefined);
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+}
+
 async function sendTabMessageWithInject(
   tabId: number,
   tabUrl: string | undefined,
   message: ExtensionMessage,
 ): Promise<ToggleResponse> {
   if (isRestrictedPageUrl(tabUrl)) {
-    return { ok: false, error: RESTRICTED_PAGE_GUIDANCE };
+    return { ok: false, error: t.restrictedPage };
   }
 
   try {
@@ -61,10 +92,7 @@ async function sendTabMessageWithInject(
   } catch {
     // Content script not yet injected in this tab; mount it on demand and resend.
     try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['content.js'],
-      });
+      await injectPicker(tabId);
       const res = (await chrome.tabs.sendMessage(tabId, message)) as ToggleResponse | undefined;
       return res ?? { ok: true };
     } catch (err) {
@@ -244,63 +272,32 @@ async function clearHubOverlay(overlayId?: string): Promise<OverlayActionRespons
   }
 }
 
+/** `url` is hidden for tabs we have no access to; their content script, if any, decides. */
+async function getReachableTabs(): Promise<Array<{ id: number; url?: string }>> {
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  return tabs.flatMap(({ id, url, discarded }) =>
+    typeof id === 'number' && !discarded && !isRestrictedPageUrl(url) ? [{ id, url }] : [],
+  );
+}
+
 async function dispatchOverlayToMatchingTabs(overlay: AgentOverlayPayload): Promise<void> {
-  try {
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (typeof tab.id !== 'number' || !tab.url || isRestrictedPageUrl(tab.url)) continue;
-      if (!matchesOverlayUrlPattern(tab.url, overlay.urlPattern)) continue;
-      void chrome.tabs
-        .sendMessage(tab.id, {
-          type: 'POINT2AI_RENDER_AI_OVERLAY',
-          overlay,
-        } satisfies ExtensionMessage)
-        .catch(() => undefined);
+  const message: ExtensionMessage = { type: 'POINT2AI_RENDER_AI_OVERLAY', overlay };
+  for (const tab of await getReachableTabs()) {
+    if (tab.url && !matchesOverlayUrlPattern(tab.url, overlay.urlPattern)) continue;
+    // Start the content script only on pages the overlay names, not on every local tab.
+    if (tab.url && overlay.urlPattern) {
+      void sendTabMessageWithInject(tab.id, tab.url, message);
+    } else {
+      void chrome.tabs.sendMessage(tab.id, message).catch(() => undefined);
     }
-  } catch {
-    // Ignore tab query errors
   }
 }
 
 async function broadcastClearToTabs(overlayId?: string): Promise<void> {
-  try {
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (typeof tab.id !== 'number' || !tab.url || isRestrictedPageUrl(tab.url)) continue;
-      void chrome.tabs
-        .sendMessage(tab.id, {
-          type: 'POINT2AI_CLEAR_AI_OVERLAY',
-          overlayId,
-        } satisfies ExtensionMessage)
-        .catch(() => undefined);
-    }
-  } catch {
-    // Ignore tab query errors
+  const message: ExtensionMessage = { type: 'POINT2AI_CLEAR_AI_OVERLAY', overlayId };
+  for (const tab of await getReachableTabs()) {
+    void chrome.tabs.sendMessage(tab.id, message).catch(() => undefined);
   }
-}
-
-async function handleSyncOverlaysToActiveTab(): Promise<OverlayActionResponse> {
-  const tab = await getActiveTab();
-  if (typeof tab?.id !== 'number' || !tab.url) {
-    return { ok: false, error: '未找到可用标签页' };
-  }
-  if (isRestrictedPageUrl(tab.url)) {
-    return { ok: false, error: RESTRICTED_PAGE_GUIDANCE };
-  }
-  const fetched = await fetchMatchingOverlays(tab.url);
-  if (!fetched.ok) return fetched;
-  const overlays = fetched.overlays ?? [];
-  if (overlays.length === 0) {
-    return { ok: true, overlays: [], matchedCount: 0 };
-  }
-  const res = await sendTabMessageWithInject(tab.id, tab.url, {
-    type: 'POINT2AI_RENDER_AI_OVERLAY',
-    overlay: overlays[0]!,
-  });
-  if (!res.ok) {
-    return { ok: false, error: res.error };
-  }
-  return { ok: true, overlays };
 }
 
 let sseActive = false;
@@ -322,11 +319,17 @@ function processSseBlock(rawBlock: string): void {
   try {
     const parsed = JSON.parse(dataLines.join('\n')) as {
       overlay?: AgentOverlayPayload;
+      overlays?: AgentOverlayPayload[];
       clearedIds?: string[];
       all?: boolean;
     };
     if (eventName === 'overlay' && parsed.overlay) {
       void dispatchOverlayToMatchingTabs(parsed.overlay);
+    } else if (eventName === 'snapshot' && parsed.overlays) {
+      // Whatever was pushed while the stream was down. Tabs ignore what they already show.
+      for (const overlay of parsed.overlays) {
+        void dispatchOverlayToMatchingTabs(overlay);
+      }
     } else if (eventName === 'clear') {
       if (parsed.all || !parsed.clearedIds || parsed.clearedIds.length === 0) {
         void broadcastClearToTabs(undefined);
@@ -368,6 +371,9 @@ async function ensureOverlayStreamConnected(): Promise<void> {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      // Reading a stream does not count as activity: Chrome stops the worker after 30 s unless
+      // an extension API is called. The Hub sends a keepalive every 20 s.
+      void chrome.runtime.getPlatformInfo();
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
       let sepIdx = buffer.indexOf('\n\n');
       while (sepIdx !== -1) {
@@ -389,17 +395,27 @@ async function ensureOverlayStreamConnected(): Promise<void> {
   }
 }
 
+// Timers die with the worker, so an alarm brings the stream back once the Hub is up again.
+void chrome.alarms.create(STREAM_ALARM, { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === STREAM_ALARM) void ensureOverlayStreamConnected();
+});
+
 chrome.runtime.onInstalled.addListener(() => {
-  registerContextMenus();
+  void registerContextMenus();
   void ensureOverlayStreamConnected();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  registerContextMenus();
+  void registerContextMenus();
   void ensureOverlayStreamConnected();
 });
 
-registerContextMenus();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && STORAGE_KEYS.locale in changes) void registerContextMenus();
+});
+
+void registerContextMenus();
 void ensureOverlayStreamConnected();
 
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
@@ -440,7 +456,7 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
     void getActiveTab()
       .then((tab) => {
         if (typeof tab?.id !== 'number') {
-          return { ok: false, error: '未找到可用标签页' } satisfies ToggleResponse;
+          return { ok: false, error: t.noActiveTab } satisfies ToggleResponse;
         }
         return togglePickerInTab(tab.id, tab.url);
       })
@@ -470,11 +486,6 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 
   if (msg.type === 'CLEAR_HUB_OVERLAY') {
     void clearHubOverlay(msg.overlayId).then(sendResponse);
-    return true;
-  }
-
-  if (msg.type === 'SYNC_OVERLAYS_FROM_POPUP') {
-    void handleSyncOverlaysToActiveTab().then(sendResponse);
     return true;
   }
 

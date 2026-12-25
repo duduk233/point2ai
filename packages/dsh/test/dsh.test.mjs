@@ -42,6 +42,12 @@ const {
   saveImageDraft,
 } = await import('../src/client/lightbox-utils.ts');
 
+function makeMockReq(chunks = []) {
+  const req = Readable.from(chunks);
+  req.headers = { host: '127.0.0.1:3000' };
+  return req;
+}
+
 function makeMockRes() {
   let statusCode = 200;
   const headers = {};
@@ -114,7 +120,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     });
 
     // GET /point2ai/api/status
-    const statusReq = Readable.from([]);
+    const statusReq = makeMockReq([]);
     statusReq.method = 'GET';
     statusReq.url = '/point2ai/api/status';
     const statusMock = makeMockRes();
@@ -126,7 +132,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     assert.equal(statusJson.totalCount, 1);
 
     // GET /point2ai/api/batches
-    const listReq = Readable.from([]);
+    const listReq = makeMockReq([]);
     listReq.method = 'GET';
     listReq.url = '/point2ai/api/batches';
     const listMock = makeMockRes();
@@ -140,7 +146,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     assert.equal(listJson.batches[0].assets.cropUrls.length, 1);
 
     // GET index overview PNG
-    const indexReq = Readable.from([]);
+    const indexReq = makeMockReq([]);
     indexReq.method = 'GET';
     indexReq.url = listJson.batches[0].assets.indexUrl;
     const indexMock = makeMockRes();
@@ -150,7 +156,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     assert.equal(indexMock.body.subarray(0, 4).toString('hex'), '89504e47');
 
     // GET clean crop PNG
-    const cropReq = Readable.from([]);
+    const cropReq = makeMockReq([]);
     cropReq.method = 'GET';
     cropReq.url = listJson.batches[0].assets.cropUrls[0];
     const cropMock = makeMockRes();
@@ -160,7 +166,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
     assert.equal(cropMock.body.subarray(0, 4).toString('hex'), '89504e47');
 
     // Traversal guard
-    const evilReq = Readable.from([]);
+    const evilReq = makeMockReq([]);
     evilReq.method = 'GET';
     evilReq.url = `/point2ai/api/batches/${saved.batch.id}/assets/..%2F..%2Findex.json`;
     const evilMock = makeMockRes();
@@ -184,7 +190,7 @@ test('dsh host tools and webServer API routes serve batches, clean PNG assets, a
       ],
       originalImageBase64: png.toString('base64'),
     });
-    const postReq = Readable.from([postPayload]);
+    const postReq = makeMockReq([postPayload]);
     postReq.method = 'POST';
     postReq.url = '/point2ai/api/batches';
     const postMock = makeMockRes();
@@ -213,7 +219,7 @@ test('appendBatchToDraft appends cleanly to non-empty composer drafts', () => {
 
 test('buildLiveImagePreviewMarkdown renders structured live preview and draft cache persists per image', () => {
   const md = buildLiveImagePreviewMarkdown(
-    { sourceLabel: 'preview.png', width: 800, height: 600 },
+    { sourceLabel: 'preview.png', width: 800, height: 600, locale: 'zh' },
     [
       {
         id: 'a1',

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_HUB_PORT, normalizeHubPort, parseValidHubPort } from '../src/messages.js';
 import {
-  RESTRICTED_PAGE_GUIDANCE,
   computeHoverPillPosition,
   computePopoverPosition,
   formatShortcutForDisplay,
@@ -13,6 +12,7 @@ import {
   isRestrictedPageUrl,
   resolvePinPosition,
 } from '../src/utils.js';
+import { setLocale, t } from '../src/i18n.js';
 
 test('parseValidHubPort and normalizeHubPort validate port range 1..65535', () => {
   assert.equal(parseValidHubPort(4242), 4242);
@@ -42,11 +42,11 @@ test('isRestrictedPageUrl and formatToggleError translate system/store/PDF pages
 
   assert.equal(
     formatToggleError('Cannot access a chrome:// URL', 'chrome://settings'),
-    RESTRICTED_PAGE_GUIDANCE,
+    t.restrictedPage,
   );
   assert.equal(
     formatToggleError('The extensions gallery cannot be scripted.'),
-    RESTRICTED_PAGE_GUIDANCE,
+    t.restrictedPage,
   );
   assert.equal(formatToggleError('Custom failure', 'https://example.com'), 'Custom failure');
 });
@@ -148,4 +148,14 @@ test('computePopoverPosition places cleanly below wide top navbar, above wide bo
     86,
   );
   assert.equal(rightEdgePos.left + 348 <= 1080 - 16, true);
+});
+
+test('setLocale switches every following message', () => {
+  setLocale('zh');
+  assert.equal(t.itemCount(2), '已标 2 条 ▾');
+  assert.equal(formatToggleError('Cannot access chrome:// URL'), t.restrictedPage);
+  setLocale('en');
+  assert.equal(t.copiedItems(1), 'Copied 1 annotation. Paste it into your AI tool');
+  const texts = Object.values(t).flatMap((v) => (typeof v === 'string' ? [v] : []));
+  assert.doesNotMatch(texts.join('\n'), /[\u3000-\u9fff\uff00-\uffef]/);
 });

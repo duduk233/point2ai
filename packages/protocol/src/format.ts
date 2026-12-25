@@ -1,66 +1,37 @@
-import { PENDING_ASSET_PATH } from './draft.js';
-import { describeDisplacement } from './geometry.js';
+import { FORMAT_MESSAGES, type FormatMessages } from './format-messages.js';
+import { describeDisplacement, measureGap } from './geometry.js';
+import { DEFAULT_LOCALE, type Locale } from './locale.js';
 import { codeBlock, inlineCode, numbered, quoteBlock } from './markdown.js';
 import type {
   AnnotationBatch,
   AnnotationMode,
   BatchSummary,
-  ImageSourceKind,
   ImageTarget,
+  SourceLocation,
   WebElementReference,
+  WebScopeStep,
   WebTarget,
 } from './types.js';
 
 /**
  * Rendering options for {@link formatBatchMarkdown}.
  *
- * - `draft: 'preview'`: unsubmitted draft batch; pending/present asset paths render as
- *   "（提交后自动生成）", and batch id / resolve hint are omitted.
- * - `draft: 'offline'`: rendered without local Hub persistence; omits assets, id, and resolve hint.
+ * - `textOnly`: self-contained text for pasting straight into a chat; nothing in it refers to
+ *   files, ids or a Hub the reader does not have.
  * - `resolveHint`: overrides the closing-loop hint on persisted open batches (pass `null` to omit).
  */
 export interface FormatBatchOptions {
-  draft?: 'preview' | 'offline';
+  textOnly?: boolean;
   resolveHint?: string | null;
 }
 
-const PENDING_ASSET = '（提交后自动生成）';
-
-const SOURCE_LABELS: Record<ImageSourceKind, string> = {
-  capture: '系统截图',
-  paste: '剪贴板粘贴',
-  file: '本地图片',
-};
-
-const COMMON_RULES_TAIL = [
-  '修改范围默认仅限批注所指目标；仅当用户原话明确提到「所有」「统一」「全局」时才扩大范围。若定位到共享组件或公共样式，请判断应仅改当前实例还是修改公共定义，并在回复中说明。',
-  '只改动批注涉及的部分，不要顺带重构或调整无关代码与样式；若某条批注含义不明确，先说明你的理解或提问，再动手。',
-  '完成后按批注编号简要列出：修改了哪些文件或区域、做了什么改动。',
-] as const;
-
-const MODE_INSTRUCTIONS: Record<AnnotationMode, { intro: string; rules: readonly string[] }> = {
-  web: {
-    intro: '请根据下方批注修改当前项目中对应页面的前端源码：',
-    rules: [
-      '每条批注的「修改要求」是用户原话（其中 `#N` 或「批注 N」指本批次的第 N 条批注）；「定位线索」仅用于找到对应代码。',
-      '定位优先级：源码线索 → 选择器 / 局部 DOM / 文本内容 → 关键样式。源码线索来自运行时推断，修改前请先打开文件核实；不要依据坐标猜测代码位置。',
-      '「关键样式」是浏览器计算后的最终值，不一定等于源码中的写法（如 rem、CSS 变量、Tailwind 类名），请以源码的写法为准修改。',
-    ],
-  },
-  image: {
-    intro: '请根据下方批注处理图像中的指定区域（如修改对应界面代码、调整设计稿或局部修图）：',
-    rules: [
-      '每条批注的「修改要求」是用户原话（其中 `#N` 或「批注 N」指本批次的第 N 条批注，与全局索引图编号、`item-N.png` 一一对应）；「目标区域」用于定位画面位置。',
-      '定位顺序：若支持读图，请先看「全局索引图」把握各编号在整图中的位置与相互关系，再看对应「局部切片」（含周边上下文、无标注）确认目标细节；涉及精确配色或像素级修图时对照「无标注原图」。',
-      '坐标约定：原点在左上角（x 向右、y 向下），单位为原图像素；框选采用 `[x1, y1, x2, y2]`（左上角与右下角），箭头移位采用 `起点 (x1, y1) → 终点 (x2, y2)` 与位移 `(Δx, Δy)`（起点指向待移动的元素，终点指向目标新位置），均附相对原图宽高的归一化百分比。',
-      '若任务是修改界面代码，请结合切片画面特征与批注文字在代码库中检索确认对应实现后再修改；无法确定对应代码时，先说明判断依据或提问，不要盲猜。',
-    ],
-  },
-};
-
-function renderInstructions(mode: AnnotationMode): string[] {
-  const spec = MODE_INSTRUCTIONS[mode];
-  return [spec.intro, '', numbered([...spec.rules, ...COMMON_RULES_TAIL])];
+function renderInstructions(
+  mode: AnnotationMode,
+  m: FormatMessages,
+  options: FormatBatchOptions,
+): string[] {
+  const spec = mode === 'image' && options.textOnly ? m.imageTextOnly : m[mode];
+  return [spec.intro, '', numbered([...spec.rules, ...m.commonRules])];
 }
 
 function formatStyles(styles: Record<string, string> | undefined): string {
@@ -77,12 +48,20 @@ function formatAttributes(attrs: Record<string, string> | undefined): string {
   return entries.map(([k, v]) => `${k}="${v.replace(/"/g, '&quot;')}"`).join(' ');
 }
 
-function formatSourceLocation(ref: WebElementReference): string | undefined {
+function formatSourceLocation(
+  ref: { sourceLocation?: SourceLocation },
+  m: FormatMessages,
+): string | undefined {
   const loc = ref.sourceLocation;
   if (!loc) return undefined;
+  if (!loc.file) {
+    if (!loc.componentName) return undefined;
+    const framework = loc.framework ? ` · ${loc.framework}` : '';
+    return m.componentOnly(inlineCode(loc.componentName), framework);
+  }
   const linePart = loc.line !== undefined ? `:${loc.line}` : '';
   const colPart = loc.line !== undefined && loc.column !== undefined ? `:${loc.column}` : '';
-  const compPart = loc.componentName ? ` · 组件 ${inlineCode(loc.componentName)}` : '';
+  const compPart = loc.componentName ? ` · ${m.component(inlineCode(loc.componentName))}` : '';
   const fwPart = loc.framework ? ` · ${loc.framework}` : '';
   return `${inlineCode(`${loc.file}${linePart}${colPart}`)}${compPart}${fwPart}`;
 }
@@ -100,74 +79,115 @@ function formatAsset(
   assetPath: string | undefined,
   options: FormatBatchOptions,
 ): string | undefined {
-  if (!assetPath || options.draft === 'offline') return undefined;
-  if (options.draft === 'preview' || assetPath === PENDING_ASSET_PATH) {
-    return PENDING_ASSET;
-  }
+  if (!assetPath || options.textOnly) return undefined;
   return inlineCode(assetPath);
+}
+
+function formatScope(scope: readonly WebScopeStep[]): string {
+  return scope
+    .map((step) =>
+      step.kind === 'iframe'
+        ? `iframe ${inlineCode(step.selector)}${step.url ? ` (${step.url})` : ''}`
+        : `Shadow DOM ${inlineCode(step.selector)}`,
+    )
+    .join(' → ');
+}
+
+function renderContainer(t: WebTarget, m: FormatMessages): string[] {
+  if (!t.container) return [];
+  const src = formatSourceLocation(t.container, m);
+  const styles = formatStyles(t.container.computedStyles);
+  const parts = [inlineCode(t.container.selector)];
+  if (src) parts.push(src);
+  if (styles) parts.push(m.layout(inlineCode(styles)));
+  return [m.container(Boolean(t.references && t.references.length > 1), parts.join(' · '))];
+}
+
+const MAX_GAP_REFERENCES = 12;
+
+function renderSiblingGaps(refs: readonly WebElementReference[], m: FormatMessages): string[] {
+  if (refs.length > MAX_GAP_REFERENCES) return [];
+  const gaps: string[] = [];
+  for (let i = 1; i < refs.length; i += 1) {
+    const gap = measureGap(refs[i - 1]!.rect, refs[i]!.rect);
+    if (gap) gaps.push(m.gap(i, i + 1, gap.axis, gap.px));
+  }
+  return gaps.length > 0 ? [m.gaps(gaps)] : [];
 }
 
 function renderWebReferenceDetails(
   ref: WebElementReference,
+  m: FormatMessages,
   indent = '',
   includeBreadcrumb = true,
   includeRect = true,
 ): string[] {
   const out: string[] = [];
-  const src = formatSourceLocation(ref);
-  if (src) out.push(`${indent}- 源码线索: ${src}`);
-  out.push(`${indent}- 选择器: ${inlineCode(ref.selector)}`);
+  const add = (line: string) => out.push(`${indent}${line}`);
+  const src = formatSourceLocation(ref, m);
+  if (src) add(m.sourceHint(src));
+  if (ref.scope && ref.scope.length > 0) {
+    add(m.scope(formatScope(ref.scope)));
+  }
+  add(m.selector(inlineCode(ref.selector)));
   if (includeBreadcrumb && ref.breadcrumb.length > 0) {
-    out.push(`${indent}- 祖先路径: ${inlineCode(ref.breadcrumb.join(' > '))}`);
+    add(m.ancestors(inlineCode(ref.breadcrumb.join(' > '))));
   }
   const attrs = formatAttributes(ref.attributes);
-  if (attrs) out.push(`${indent}- 元素属性: ${inlineCode(attrs)}`);
-  if (ref.textPreview) out.push(`${indent}- 文本内容: ${inlineCode(ref.textPreview)}`);
+  if (attrs) add(m.attributes(inlineCode(attrs)));
+  if (ref.textPreview) add(m.text(inlineCode(ref.textPreview)));
   const styleStr = formatStyles(ref.computedStyles);
-  if (styleStr) out.push(`${indent}- 关键样式（计算值）: ${inlineCode(styleStr)}`);
+  if (styleStr) add(m.styles(inlineCode(styleStr)));
   if (includeRect) {
-    out.push(
-      `${indent}- 视口位置: x ${ref.rect.x}, y ${ref.rect.y}, 宽 ${ref.rect.w}, 高 ${ref.rect.h}（CSS px）`,
-    );
+    add(m.rect(ref.rect.x, ref.rect.y, ref.rect.w, ref.rect.h));
   }
   if (ref.outerHtmlSnippet) {
-    out.push(`${indent}- 局部 DOM（已截断/精简）:`);
+    add(m.dom);
     out.push('', ...codeBlock(ref.outerHtmlSnippet, 'html', `${indent}  `));
   }
   return out;
 }
 
-function renderWebItemLocator(t: WebTarget): string[] {
+function renderWebItemLocator(t: WebTarget, m: FormatMessages, locale: Locale): string[] {
   const out: string[] = [];
   if (t.move) {
     const dx = Math.round(t.move.to.x - t.move.from.x);
     const dy = Math.round(t.move.to.y - t.move.from.y);
-    const dir = describeDisplacement(t.move.from, t.move.to, 'CSS px');
+    const dir = describeDisplacement(t.move.from, t.move.to, 'CSS px', locale);
     out.push(
-      `- 箭头移位（起点 → 终点）: \`(${t.move.from.x}, ${t.move.from.y}) → (${t.move.to.x}, ${t.move.to.y})\` CSS px · 位移 \`Δx ${formatSigned(dx)}, Δy ${formatSigned(dy)}\` CSS px（${dir}）`,
+      m.arrow(
+        `(${t.move.from.x}, ${t.move.from.y}) → (${t.move.to.x}, ${t.move.to.y})`,
+        `Δx ${formatSigned(dx)}, Δy ${formatSigned(dy)}`,
+        'CSS px',
+        dir,
+      ),
     );
     if (t.move.destinationSelector && t.move.destinationSelector !== t.selector) {
-      out.push(`- 箭头终点处参考元素: ${inlineCode(t.move.destinationSelector)}`);
+      out.push(m.arrowDestination(inlineCode(t.move.destinationSelector)));
     }
   }
   if (t.selectionRect) {
     const r = t.selectionRect;
-    out.push(`- 框选范围: x ${r.x}, y ${r.y}, 宽 ${r.w}, 高 ${r.h}（CSS px）`);
+    out.push(m.selection(r.x, r.y, r.w, r.h));
   }
 
   if (t.references && t.references.length > 1) {
-    out.push(`- 包含组件引用（共 ${t.references.length} 个）:`);
+    out.push(...renderContainer(t, m), ...renderSiblingGaps(t.references, m));
+    out.push(m.references(t.references.length));
     t.references.forEach((ref, idx) => {
       const comp = ref.sourceLocation?.componentName
-        ? `组件 ${inlineCode(ref.sourceLocation.componentName)} · `
+        ? `${m.component(inlineCode(ref.sourceLocation.componentName))} · `
         : '';
       out.push(`  ${idx + 1}. ${comp}${inlineCode(ref.selector)}`);
-      out.push(...renderWebReferenceDetails(ref, '     ', false, true));
+      out.push(...renderWebReferenceDetails(ref, m, '     ', false, true));
     });
     return out;
   }
 
-  out.push(...renderWebReferenceDetails(t));
+  const details = renderWebReferenceDetails(t, m);
+  const domIndex = details.indexOf(m.dom);
+  details.splice(domIndex === -1 ? details.length : domIndex, 0, ...renderContainer(t, m));
+  out.push(...details);
   return out;
 }
 
@@ -175,17 +195,13 @@ function renderImageItemLocator(
   t: ImageTarget,
   imageSize: { width: number; height: number },
   options: FormatBatchOptions,
+  m: FormatMessages,
+  locale: Locale,
 ): string[] {
   const out: string[] = [];
   const crop = formatAsset(t.cropPath, options);
   if (crop) {
-    const cropLabel =
-      t.shape === 'point'
-        ? '局部切片（点击处周边上下文，无标注）'
-        : t.shape === 'arrow'
-          ? '局部切片（覆盖箭头起点至终点及周边上下文，无标注）'
-          : '局部切片（含周边上下文，无标注）';
-    out.push(`- ${cropLabel}: ${crop}`);
+    out.push(m.crop(t.shape, crop));
   }
 
   const safeW = imageSize.width > 0 ? imageSize.width : 0;
@@ -198,18 +214,23 @@ function renderImageItemLocator(
     };
     const dx = Math.round(arrow.to.x - arrow.from.x);
     const dy = Math.round(arrow.to.y - arrow.from.y);
-    const dir = describeDisplacement(arrow.from, arrow.to);
+    const dir = describeDisplacement(arrow.from, arrow.to, 'px', locale);
     const nfx = formatPercent(safeW > 0 ? arrow.from.x / safeW : t.norm.x);
     const nfy = formatPercent(safeH > 0 ? arrow.from.y / safeH : t.norm.y);
     const ntx = formatPercent(safeW > 0 ? arrow.to.x / safeW : t.norm.x + t.norm.w);
     const nty = formatPercent(safeH > 0 ? arrow.to.y / safeH : t.norm.y + t.norm.h);
     out.push(
-      `- 箭头移位（起点 → 终点）: \`(${arrow.from.x}, ${arrow.from.y}) → (${arrow.to.x}, ${arrow.to.y})\` px · 位移 \`Δx ${formatSigned(dx)}, Δy ${formatSigned(dy)}\` px（${dir}）· 归一化 \`(${nfx}, ${nfy}) → (${ntx}, ${nty})\``,
+      `${m.arrow(
+        `(${arrow.from.x}, ${arrow.from.y}) → (${arrow.to.x}, ${arrow.to.y})`,
+        `Δx ${formatSigned(dx)}, Δy ${formatSigned(dy)}`,
+        'px',
+        dir,
+      )} · ${m.normalized(`(${nfx}, ${nfy}) → (${ntx}, ${nty})`)}`,
     );
   } else if (t.shape === 'point') {
     const nx = formatPercent(safeW > 0 ? t.px.x / safeW : t.norm.x);
     const ny = formatPercent(safeH > 0 ? t.px.y / safeH : t.norm.y);
-    out.push(`- 点选坐标: \`(${t.px.x}, ${t.px.y})\` px · 归一化 \`(${nx}, ${ny})\``);
+    out.push(m.point(`(${t.px.x}, ${t.px.y})`, m.normalized(`(${nx}, ${ny})`)));
   } else {
     const x1 = t.px.x;
     const y1 = t.px.y;
@@ -220,7 +241,12 @@ function renderImageItemLocator(
     const nx2 = formatPercent(safeW > 0 ? x2 / safeW : t.norm.x + t.norm.w);
     const ny2 = formatPercent(safeH > 0 ? y2 / safeH : t.norm.y + t.norm.h);
     out.push(
-      `- 框选坐标: \`[${x1}, ${y1}, ${x2}, ${y2}]\` px（宽 ${t.px.w}×高 ${t.px.h}）· 归一化 \`[${nx1}, ${ny1}, ${nx2}, ${ny2}]\``,
+      m.box(
+        `[${x1}, ${y1}, ${x2}, ${y2}]`,
+        t.px.w,
+        t.px.h,
+        m.normalized(`[${nx1}, ${ny1}, ${nx2}, ${ny2}]`),
+      ),
     );
   }
   return out;
@@ -232,11 +258,12 @@ export function formatBatchMarkdown(
 ): string {
   const lines: string[] = [];
   const isWeb = batch.mode === 'web';
-  const modeLabel = isWeb ? 'Web 页面' : '界面截图';
+  const locale = batch.locale ?? DEFAULT_LOCALE;
+  const m = FORMAT_MESSAGES[locale];
 
-  lines.push(`# [point2ai] UI 修改任务 · ${modeLabel} · 共 ${batch.items.length} 条批注`);
+  lines.push(m.title(batch.mode, batch.items.length));
   lines.push('');
-  lines.push(...renderInstructions(batch.mode));
+  lines.push(...renderInstructions(batch.mode, m, options));
   lines.push('');
 
   const webFooterAssets: string[] = [];
@@ -244,62 +271,60 @@ export function formatBatchMarkdown(
 
   if (batch.mode === 'web') {
     const ctx = batch.context;
-    lines.push(`- 页面: ${ctx.url}${ctx.title ? `（${ctx.title}）` : ''}`);
-    lines.push(
-      `- 视口: ${ctx.viewport.width}×${ctx.viewport.height} CSS px，DPR ${ctx.viewport.dpr}（下文「视口位置」为拾取时相对视口左上角的 CSS 像素）`,
-    );
+    lines.push(m.page(ctx.url, ctx.title));
+    lines.push(m.viewport(`${ctx.viewport.width}×${ctx.viewport.height}`, ctx.viewport.dpr));
     const screenshot = formatAsset(ctx.cleanScreenshotPath, options);
     if (screenshot) {
-      webFooterAssets.push(`- 无标注页面截图: ${screenshot}`);
+      webFooterAssets.push(m.screenshot(screenshot));
     }
   } else {
     const ctx = batch.context;
-    lines.push(`- 来源: ${SOURCE_LABELS[ctx.source]}${ctx.sourceLabel ? `（${ctx.sourceLabel}）` : ''}`);
-    lines.push(`- 原图尺寸: ${ctx.width}×${ctx.height} px`);
+    lines.push(m.source(ctx.source, ctx.sourceLabel ?? ''));
+    lines.push(m.imageSize(`${ctx.width}×${ctx.height}`));
     const indexImage = formatAsset(ctx.indexImagePath, options);
     if (indexImage) {
-      lines.push(`- 全局索引图（标有 #1…#${batch.items.length} 位置，建议先看）: ${indexImage}`);
+      lines.push(m.indexImage(batch.items.length, indexImage));
       hasImageModeAssets = true;
     }
     const original = formatAsset(ctx.originalImagePath, options);
     if (original) {
-      lines.push(`- 无标注原图: ${original}`);
+      lines.push(m.originalImage(original));
       hasImageModeAssets = true;
     }
   }
 
   for (const item of batch.items) {
     lines.push('');
-    lines.push(`## 批注 ${item.index}`);
+    lines.push(m.item(item.index));
     lines.push('');
     const noteText = item.note.trim();
     const isMoveItem =
       (item.target.kind === 'image' && item.target.shape === 'arrow') ||
       (item.target.kind === 'web' && Boolean(item.target.move));
     if (noteText.length > 0) {
-      lines.push('**修改要求：**');
+      lines.push(m.request);
       lines.push('');
       lines.push(...quoteBlock(noteText));
       lines.push('');
       lines.push(
         isWeb
           ? isMoveItem
-            ? '**定位线索（含箭头移位）：**'
-            : '**定位线索：**'
+            ? m.heading.locatorMove
+            : m.heading.locator
           : isMoveItem
-            ? '**目标区域（箭头移位）：**'
-            : '**目标区域：**',
+            ? m.heading.regionMove
+            : m.heading.region,
       );
       lines.push('');
     } else if (isMoveItem) {
-      lines.push('**位置调整（将箭头起点处的目标元素移动至箭头终点位置）：**');
+      lines.push(m.heading.moveOnly);
       lines.push('');
     } else {
-      lines.push('**组件引用（无附加修改说明）：**');
+      lines.push(m.heading.referenceOnly);
       lines.push('');
     }
     if (item.target.kind === 'web') {
-      lines.push(...renderWebItemLocator(item.target));
+      lines.push(...renderWebItemLocator(item.target, m, locale));
     } else {
       const imageSize =
         batch.mode === 'image'
@@ -308,53 +333,43 @@ export function formatBatchMarkdown(
       if (formatAsset(item.target.cropPath, options)) {
         hasImageModeAssets = true;
       }
-      lines.push(...renderImageItemLocator(item.target, imageSize, options));
+      lines.push(...renderImageItemLocator(item.target, imageSize, options, m, locale));
     }
+  }
+
+  if (options.textOnly) {
+    return lines.join('\n');
   }
 
   lines.push('');
   lines.push('---');
   lines.push('');
-  if (options.draft === 'offline') {
-    lines.push('附注：本地 point2ai 服务未运行，本批注未保存，不含图片附件；以上文字信息已足够定位。');
-    return lines.join('\n');
-  }
-
-  lines.push('**附件与元数据**');
+  lines.push(m.footer);
   lines.push('');
   if (webFooterAssets.length > 0) {
     lines.push(...webFooterAssets);
-    lines.push(
-      '- 说明: 以上图片不含任何标注框线或文字，路径为用户本机文件；仅在需要判断配色、对齐等视觉细节时查看，文字线索足够时无需读取。',
-    );
+    lines.push(m.screenshotNote);
   } else if (hasImageModeAssets) {
-    lines.push(
-      '- 图像读取: 上方路径为用户本机文件（全局索引图含编号标记，局部切片与原图均为 100% 干净像素）；支持读图的本地 AI 工具可直接读取，或调用 MCP 工具 `point2ai_get_image` 按需获取（`kind: "index"` / `"crop"` / `"original"`）。',
-    );
+    lines.push(m.imageNote);
   }
-  if (options.draft === 'preview') {
-    lines.push('- 批次: 尚未提交（提交后生成批次 ID）');
-  } else {
-    lines.push(
-      `- 批次: ${inlineCode(batch.id)} · 状态 ${batch.status} · 创建于 ${batch.createdAt}`,
-    );
-    if (batch.status === 'open' && options.resolveHint !== null) {
-      const hint =
-        options.resolveHint ??
-        `修改完成后，如可用请调用 MCP 工具 \`point2ai_resolve_batch\`（id: ${inlineCode(batch.id)}）或执行 \`point2ai resolve ${batch.id}\` 标记为已处理。`;
-      lines.push(`- 闭环: ${hint}`);
-    }
+  lines.push(m.batch(inlineCode(batch.id), batch.status, batch.createdAt));
+  if (batch.status === 'open' && options.resolveHint !== null) {
+    lines.push(m.loop(options.resolveHint ?? m.resolve(batch.id, inlineCode(batch.id))));
   }
 
   return lines.join('\n');
 }
 
-export function formatBatchListMarkdown(summaries: BatchSummary[]): string {
+export function formatBatchListMarkdown(
+  summaries: BatchSummary[],
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  const m = FORMAT_MESSAGES[locale];
   if (summaries.length === 0) {
-    return '暂无批注记录。';
+    return m.emptyList;
   }
   const lines = [
-    '| ID | 模式 | 状态 | 条数 | 目标 | 首条批注 |',
+    m.listHeader,
     '| :--- | :--- | :--- | ---: | :--- | :--- |',
   ];
   for (const s of summaries) {

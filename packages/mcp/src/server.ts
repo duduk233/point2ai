@@ -19,7 +19,7 @@ import {
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = {
   name: 'point2ai-mcp',
-  version: '0.1.0',
+  version: '0.2.0',
 };
 
 type FramingMode = 'ndjson' | 'content-length';
@@ -82,7 +82,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'point2ai_get_latest',
     description:
-      'Get the latest UI annotation batch in text-first Markdown format (with file paths to clean images and element/coordinate metadata). Non-destructive.',
+      'Get the latest unresolved UI annotation batch in text-first Markdown format (with file paths to clean images and element/coordinate metadata). Non-destructive.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -93,7 +93,8 @@ const TOOL_DEFINITIONS = [
         },
         onlyOpen: {
           type: 'boolean',
-          description: 'When true, return only the latest unresolved ("open") batch.',
+          description:
+            'Defaults to true: only unresolved ("open") batches. Pass false to also return batches already marked resolved.',
         },
         includeJson: {
           type: 'boolean',
@@ -366,11 +367,11 @@ async function callTool(
       const includeJson = typeof args.includeJson === 'boolean' ? args.includeJson : false;
       const result = await service.getLatest({
         mode: asMode(args.mode),
-        onlyOpen: typeof args.onlyOpen === 'boolean' ? args.onlyOpen : false,
+        onlyOpen: typeof args.onlyOpen === 'boolean' ? args.onlyOpen : undefined,
       });
       if (!result.batch) {
         return {
-          content: [{ type: 'text', text: '暂无匹配的批注记录。' }],
+          content: [{ type: 'text', text: result.markdown }],
         };
       }
       return makeBatchResult(result.batch, includeJson);

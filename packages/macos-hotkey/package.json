@@ -1,6 +1,6 @@
 {
   "name": "@point2ai/macos-hotkey",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Lightweight native macOS global hotkey and menu bar helper for point2ai",

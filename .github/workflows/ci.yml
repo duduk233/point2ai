@@ -34,3 +34,30 @@ jobs:
 
       - name: Verify release manifest
         run: npm run verify
+
+  extension-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build all workspaces
+        run: npm run build
+
+      # Branded Chrome ignores --load-extension, so the tests bring their own Chromium.
+      - name: Install Chromium
+        run: npx --yes playwright@1.62.1 install --with-deps chromium
+
+      - name: Run the extension in a real browser
+        env:
+          POINT2AI_NO_CLIPBOARD: '1'
+        run: npm run test:e2e

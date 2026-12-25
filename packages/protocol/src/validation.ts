@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, isLocale } from './locale.js';
+import { FORMAT_MESSAGES } from './format-messages.js';
 import { clampPointToImage, describeDisplacement, rectFromArrow } from './geometry.js';
 import type {
   AnnotationBatch,
@@ -9,8 +11,10 @@ import type {
   RectPx,
   SourceLocation,
   SubmitBatchRequest,
+  WebContainerInfo,
   WebElementReference,
   WebMoveIntent,
+  WebScopeStep,
 } from './types.js';
 
 export interface ValidationSuccess {
@@ -122,9 +126,9 @@ function sanitizeStringRecord(value: unknown, maxEntries = 24): Record<string, s
 }
 
 function sanitizeSourceLocation(raw: unknown): SourceLocation | undefined {
-  if (!isRecord(raw) || typeof raw.file !== 'string') return undefined;
-  const file = sanitizeString(raw.file, 512);
-  if (!file) return undefined;
+  if (!isRecord(raw)) return undefined;
+  const file = sanitizeString(raw.file, 512) || undefined;
+  if (!file && !sanitizeString(raw.componentName, 120)) return undefined;
   return {
     file,
     line: typeof raw.line === 'number' && raw.line > 0 ? Math.round(raw.line) : undefined,
@@ -145,6 +149,34 @@ function roundRect(rect: RectPx): RectPx {
     y: Math.round(rect.y),
     w: Math.round(rect.w),
     h: Math.round(rect.h),
+  };
+}
+
+function sanitizeScope(raw: unknown): WebScopeStep[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const steps: WebScopeStep[] = [];
+  for (const step of raw.slice(0, 8)) {
+    if (!isRecord(step) || (step.kind !== 'iframe' && step.kind !== 'shadow')) return undefined;
+    const selector = sanitizeString(step.selector, 512);
+    if (!selector) return undefined;
+    const url = step.kind === 'iframe' ? sanitizeString(step.url, 2048) : '';
+    steps.push({ kind: step.kind, selector, ...(url ? { url } : {}) });
+  }
+  return steps.length > 0 ? steps : undefined;
+}
+
+function sanitizeContainer(raw: unknown): WebContainerInfo | undefined {
+  if (!isRecord(raw)) return undefined;
+  const selector = sanitizeString(raw.selector, 512);
+  const tagName = sanitizeString(raw.tagName, 32).toLowerCase();
+  if (!selector || !tagName) return undefined;
+  const computedStyles = sanitizeStringRecord(raw.computedStyles, 16);
+  const sourceLocation = sanitizeSourceLocation(raw.sourceLocation);
+  return {
+    selector,
+    tagName,
+    ...(computedStyles ? { computedStyles } : {}),
+    ...(sourceLocation ? { sourceLocation } : {}),
   };
 }
 
@@ -170,10 +202,13 @@ function sanitizeWebElementReference(
         .map((b) => sanitizeString(b, 80))
     : [];
 
+  const scope = sanitizeScope(raw.scope);
+
   return {
     ok: true,
     data: {
       selector,
+      ...(scope ? { scope } : {}),
       breadcrumb,
       tagName,
       rect: roundRect(raw.rect),
@@ -262,12 +297,14 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
       }
 
       const move = sanitizeWebMoveIntent(target.move);
+      const container = sanitizeContainer(target.container);
 
       validatedItems.push({
         note,
         target: {
           kind: 'web' as const,
           ...refResult.data,
+          ...(container ? { container } : {}),
           ...(selectionRect ? { selectionRect } : {}),
           ...(references ? { references } : {}),
           ...(move ? { move } : {}),
@@ -284,6 +321,7 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
       ok: true,
       data: {
         mode: 'web',
+        ...(isLocale(payload.locale) ? { locale: payload.locale } : {}),
         context: {
           url,
           title: sanitizeString(context.title ?? '', 300),
@@ -383,6 +421,7 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
     ok: true,
     data: {
       mode: 'image',
+      ...(isLocale(payload.locale) ? { locale: payload.locale } : {}),
       context: {
         source,
         sourceLabel:
@@ -403,18 +442,23 @@ export function validateSubmitRequest(payload: unknown): ValidationResult {
 }
 
 export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
+  const locale = batch.locale ?? DEFAULT_LOCALE;
+  const m = FORMAT_MESSAGES[locale].summary;
   if (batch.mode === 'web') {
     const previewNotes = batch.items.slice(0, 3).map((item) => {
       const note = sanitizeString(item.note, 80);
       if (note) return note;
       const comp = item.target.sourceLocation?.componentName;
       if (item.target.move) {
-        const moveDesc = describeDisplacement(item.target.move.from, item.target.move.to, 'CSS px');
-        return sanitizeString(`移位 ${comp || item.target.selector}（${moveDesc}）`, 80);
+        const moveDesc = describeDisplacement(
+          item.target.move.from,
+          item.target.move.to,
+          'CSS px',
+          locale,
+        );
+        return sanitizeString(m.move(comp || item.target.selector, moveDesc), 80);
       }
-      return comp
-        ? sanitizeString(`引用组件 ${comp}`, 80)
-        : sanitizeString(`引用 ${item.target.selector}`, 80);
+      return sanitizeString(comp ? m.component(comp) : m.element(item.target.selector), 80);
     });
     const ctx = batch.context;
     return {
@@ -435,11 +479,13 @@ export function buildBatchSummary(batch: AnnotationBatch): BatchSummary {
     if (note) return note;
     if (item.target.shape === 'arrow' && item.target.arrow) {
       return sanitizeString(
-        `箭头移位（${describeDisplacement(item.target.arrow.from, item.target.arrow.to)}）`,
+        m.arrow(
+          describeDisplacement(item.target.arrow.from, item.target.arrow.to, 'px', locale),
+        ),
         80,
       );
     }
-    return '位置标注';
+    return m.position;
   });
   const ctx = batch.context;
   return {

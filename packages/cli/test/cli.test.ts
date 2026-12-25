@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { BatchStore } from '@point2ai/hub';
 import { buildAnnotatorUrl, formatBatchListTable, parseArgs, runCli } from '../src/cli.js';
+
+process.env.POINT2AI_LANG = 'zh';
 
 test('parseArgs handles flags, values, and positionals', () => {
   const parsed = parseArgs(['list', '--limit', '5', '--open', '--mode=web', '--hotkey', 'cmd+shift+s']);
@@ -101,7 +105,7 @@ test('CLI list, latest, show, resolve, and status work against isolated POINT2AI
     assert.match(helpCap.out.join('\n'), /point2ai/);
 
     const stopMissingCap = captureIo();
-    assert.equal(await runCli(['stop'], stopMissingCap.io), 0);
+    assert.equal(await runCli(['stop', '--port', '1'], stopMissingCap.io), 0);
     assert.match(stopMissingCap.out.join('\n'), /未在运行/);
 
     if (process.platform === 'darwin') {
@@ -195,4 +199,50 @@ test('formatBatchListTable renders aligned terminal table for open/resolved web/
   assert.match(lines[0]!, /ID\s+模式\s+状态\s+条数\s+目标\s+首条批注/);
   assert.match(lines[2]!, /b_20261210_abc123.*网页.*待处理.*2.*调整顶部按钮间距/);
   assert.match(lines[3]!, /b_20261210_def456.*图像.*已完成.*1.*对齐弹窗右侧边距/);
+});
+
+test('stop leaves an unrelated process alone when its PID was recycled into the PID file', async () => {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'point2ai-cli-stop-'));
+  const prevHome = process.env.POINT2AI_HOME;
+  process.env.POINT2AI_HOME = homeDir;
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    await once(bystander, 'spawn');
+    const out: string[] = [];
+    const io = { stdout: (l: string) => out.push(l), stderr: (l: string) => out.push(l) };
+    for (const [file, args] of [
+      ['hub.pid', ['stop', '--port', '1']],
+      ['hotkey.pid', ['hotkey', 'stop']],
+    ] as const) {
+      if (file === 'hotkey.pid' && process.platform !== 'darwin') continue;
+      const pidFile = path.join(homeDir, file);
+      await fs.writeFile(pidFile, `${bystander.pid}\n`);
+      assert.equal(await runCli([...args], io), 0);
+      assert.match(out.at(-1) ?? '', /未在运行/);
+      await assert.rejects(fs.access(pidFile), 'stale PID file is cleaned up');
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(bystander.exitCode, null);
+    assert.equal(bystander.signalCode, null);
+  } finally {
+    bystander.kill();
+    if (prevHome === undefined) delete process.env.POINT2AI_HOME;
+    else process.env.POINT2AI_HOME = prevHome;
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('POINT2AI_LANG=en switches terminal output to English', async () => {
+  process.env.POINT2AI_LANG = 'en';
+  try {
+    const out: string[] = [];
+    const io = { stdout: (l: string) => out.push(l), stderr: (l: string) => out.push(l) };
+    await runCli(['help'], io);
+    await runCli(['nope'], io);
+    out.push(formatBatchListTable([]));
+    assert.match(out.join('\n'), /Usage:[\s\S]*Unknown command: nope[\s\S]*No annotations yet\./);
+    assert.doesNotMatch(out.join('\n'), /[\u4e00-\u9fff]/);
+  } finally {
+    process.env.POINT2AI_LANG = 'zh';
+  }
 });

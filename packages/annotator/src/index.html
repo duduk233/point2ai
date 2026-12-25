@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>point2ai · 图像批注画布</title>
+    <title data-zh="point2ai · 图像批注画布">point2ai · Image canvas</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -17,8 +17,8 @@
 
       <div class="p2a-empty-state" id="empty-state">
         <div class="p2a-empty-top">
-          <a class="p2a-dsh-btn p2a-back-link" href="/">← 工作台</a>
-          <span class="p2a-lb-pill is-clean">原图零涂鸦</span>
+          <a class="p2a-dsh-btn p2a-back-link" href="/" data-zh="← 工作台">← Workbench</a>
+          <span class="p2a-lb-pill is-clean" data-zh="原图零涂鸦">Original untouched</span>
         </div>
 
         <div class="p2a-empty-card">
@@ -45,36 +45,36 @@
               />
             </svg>
           </div>
-          <h1 class="p2a-empty-title">粘贴、拖入截图，或从终端截屏唤起</h1>
-          <p class="p2a-empty-desc">
-            批注仅记录精确像素坐标与纯文本需求，原图与局部切片保持 100% 干净。
+          <h1 class="p2a-empty-title" data-zh="粘贴、拖入截图，或从终端截屏唤起">Paste, drop, or capture a screenshot</h1>
+          <p class="p2a-empty-desc" data-zh="批注仅记录精确像素坐标与纯文本需求，原图与局部切片保持 100% 干净。">
+            Annotations are stored as pixel coordinates and text. The original and its crops stay untouched.
           </p>
 
           <div class="p2a-empty-tips">
             <div class="p2a-tip-row">
               <kbd id="empty-paste-kbd">⌘V</kbd>
-              <span>直接粘贴剪贴板截图（支持 macOS / Windows 截图）</span>
+              <span data-zh="直接粘贴剪贴板截图（支持 macOS / Windows 截图）">Paste a screenshot from the clipboard</span>
             </div>
             <div class="p2a-tip-row">
-              <kbd>拖拽</kbd>
-              <span>将 PNG / JPEG / WebP 图片拖入此画布</span>
+              <kbd data-zh="拖拽">Drop</kbd>
+              <span data-zh="将 PNG / JPEG / WebP 图片拖入此画布">Drop a PNG, JPEG or WebP image here</span>
             </div>
             <div class="p2a-tip-row">
               <code>point2ai capture</code>
-              <span>终端一键框选截屏并自动载入到本页面</span>
+              <span data-zh="终端一键框选截屏并自动载入到本页面">Capture an area from the terminal and open it here</span>
             </div>
             <div class="p2a-tip-row">
               <kbd>B / P</kbd>
-              <span>框选生成局部裁图与坐标 · 点选记录精准像素位置</span>
+              <span data-zh="框选生成局部裁图与坐标 · 点选记录精准像素位置">Drag for an area with a crop · Click for an exact position</span>
             </div>
           </div>
 
           <div class="p2a-empty-actions">
-            <button type="button" class="p2a-dsh-btn p2a-dsh-btn-primary" id="btn-browse-empty">
-              选择本地图片
+            <button type="button" class="p2a-dsh-btn p2a-dsh-btn-primary" id="btn-browse-empty" data-zh="选择本地图片">
+              Choose an image
             </button>
-            <button type="button" class="p2a-dsh-btn p2a-dsh-btn-tonal" id="btn-paste-empty">
-              读取剪贴板
+            <button type="button" class="p2a-dsh-btn p2a-dsh-btn-tonal" id="btn-paste-empty" data-zh="读取剪贴板">
+              Read clipboard
             </button>
           </div>
         </div>
@@ -83,7 +83,7 @@
       <div class="p2a-canvas-mount" id="canvas-mount" hidden></div>
 
       <div class="p2a-drop-overlay" id="drop-overlay" hidden>
-        <div class="p2a-drop-overlay-card">松开鼠标以载入图片</div>
+        <div class="p2a-drop-overlay-card" data-zh="松开鼠标以载入图片">Drop to load the image</div>
       </div>
 
       <div class="p2a-lb-snackbar" id="page-snackbar" role="status" aria-live="polite" hidden></div>

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
@@ -153,6 +153,12 @@ async function build() {
     }),
     esbuild.build({
       ...common,
+      entryPoints: [join(srcDir, 'context-tracker.ts')],
+      outfile: join(distDir, 'context-tracker.js'),
+      format: 'iife',
+    }),
+    esbuild.build({
+      ...common,
       entryPoints: [join(srcDir, 'page-probe.ts')],
       outfile: join(distDir, 'page-probe.js'),
       format: 'iife',
@@ -179,6 +185,7 @@ async function build() {
 
   await Promise.all([
     copyFile(join(pkgRoot, 'manifest.json'), join(distDir, 'manifest.json')),
+    cp(join(pkgRoot, '_locales'), join(distDir, '_locales'), { recursive: true }),
     copyFile(join(srcDir, 'popup.html'), join(distDir, 'popup.html')),
     writeFile(join(iconsDir, 'icon16.png'), renderM3IconPng(16)),
     writeFile(join(iconsDir, 'icon48.png'), renderM3IconPng(48)),

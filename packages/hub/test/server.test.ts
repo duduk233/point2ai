@@ -240,7 +240,10 @@ test('Hub HTTP server handles CORS, staging, batch CRUD, latest markdown, and an
     assert.equal(workbenchRes.status, 200);
     assert.match(workbenchRes.headers.get('content-type') ?? '', /text\/html/);
     const workbenchHtml = await workbenchRes.text();
-    assert.match(workbenchHtml, /point2ai 工作台/);
+    assert.match(workbenchHtml, /point2ai workbench/);
+    assert.doesNotMatch(workbenchHtml, /[\u4e00-\u9fff]/);
+    const zhWorkbench = await fetch(`${url}/`, { headers: { 'accept-language': 'zh-CN,zh;q=0.9' } });
+    assert.match(await zhWorkbench.text(), /point2ai 工作台/);
     assert.match(workbenchHtml, /rel="icon"/);
     assert.match(workbenchHtml, /\/annotate/);
     assert.match(workbenchHtml, /\/api\/batches/);

@@ -4,7 +4,16 @@
  * Feature-detects `document.modelContext` (current W3C WebMCP specification)
  * with fallback to `navigator.modelContext` (early Chrome WebMCP previews).
  * Safely no-ops on browsers that do not yet expose WebMCP.
+ *
+ * Injected only when the user has turned the bridge on: any script on the page can use the
+ * same events, so enabling it means trusting the page with the annotations.
  */
+
+import {
+  WEBMCP_REQUEST_EVENT,
+  WEBMCP_RESPONSE_EVENT,
+  type WebMcpAction,
+} from './webmcp-events.js';
 
 interface WebMcpToolDescriptor {
   name: string;
@@ -37,9 +46,6 @@ interface WebMcpWindow extends Window {
   __POINT2AI_WEBMCP_REGISTERED__?: boolean;
 }
 
-export const WEBMCP_REQUEST_EVENT = 'point2ai:webmcp-request';
-export const WEBMCP_RESPONSE_EVENT = 'point2ai:webmcp-response';
-
 const REGISTERED_TOOL_NAMES = [
   'point2ai_push_overlay',
   'point2ai_clear_overlay',
@@ -59,7 +65,7 @@ function getModelContext(): ModelContextContainer | null {
 }
 
 function sendBridgeRequest(
-  action: 'push_overlay' | 'clear_overlay' | 'get_annotations',
+  action: WebMcpAction,
   payload: Record<string, unknown>,
   timeoutMs = 5000,
 ): Promise<unknown> {

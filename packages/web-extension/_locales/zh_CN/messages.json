@@ -1,0 +1,11 @@
+{
+  "extensionName": {
+    "message": "point2ai：给 AI 编程的 UI 批注"
+  },
+  "extensionDescription": {
+    "message": "在网页上点选元素、写下修改要求，生成带选择器、样式和源码线索的提示词，直接交给 AI 编程工具。"
+  },
+  "commandTogglePicker": {
+    "message": "开启或关闭页面批注"
+  }
+}

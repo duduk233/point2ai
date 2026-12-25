@@ -10,6 +10,9 @@ import {
   type AnnotationMode,
   type BatchStatus,
   type SubmitBatchRequest,
+  resolveLocale,
+  translator,
+  type Locale,
 } from '@point2ai/protocol';
 import { copyToClipboard } from './clipboard.js';
 import { resolveHubConfig } from './config.js';
@@ -22,14 +25,8 @@ import {
   serveBatchAssetFile,
 } from './http-utils.js';
 import { OverlayStore } from './overlay-store.js';
+import { isAllowedHubOrigin, rejectUntrustedHubRequest } from './request-guard.js';
 import { BatchStore, BatchValidationError, decodeBase64Image } from './store.js';
-
-const CORS_ORIGIN_PATTERNS = [
-  /^chrome-extension:\/\/.+$/,
-  /^edge-extension:\/\/.+$/,
-  /^http:\/\/127\.0\.0\.1(:\d+)?$/,
-  /^http:\/\/localhost(:\d+)?$/,
-];
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -62,19 +59,15 @@ export interface HubServerInstance {
   close: () => Promise<void>;
 }
 
-function isAllowedOrigin(origin: string | undefined): origin is string {
-  if (!origin) return false;
-  return CORS_ORIGIN_PATTERNS.some((re) => re.test(origin));
-}
-
 function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   const origin = req.headers.origin;
-  if (isAllowedOrigin(origin)) {
+  if (isAllowedHubOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 }
 
 function sendText(res: ServerResponse, statusCode: number, contentType: string, body: string | Buffer): void {
@@ -98,9 +91,14 @@ function resolveDefaultAnnotatorDistDir(): string {
   return candidates[0]!;
 }
 
-function renderFallbackAnnotatorHtml(): string {
+function requestLocale(req: IncomingMessage): Locale {
+  return resolveLocale(req.headers['accept-language']);
+}
+
+function renderFallbackAnnotatorHtml(locale: Locale): string {
+  const tr = translator(locale);
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${tr('zh-CN', 'en')}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -183,10 +181,13 @@ function renderFallbackAnnotatorHtml(): string {
 <body>
   <main class="card">
     <span class="badge">point2ai Hub</span>
-    <h1>图像批注画布尚未构建</h1>
-    <p>当前未检测到 <code>packages/annotator/dist/index.html</code>。请在仓库根目录运行 <code>npm run build --workspace=@point2ai/annotator</code>（或 <code>npm run build</code>）后刷新本页。</p>
+    <h1>${tr('图像批注画布尚未构建', 'The image canvas has not been built')}</h1>
+    <p>${tr(
+      '没有找到 <code>packages/annotator/dist/index.html</code>。请在仓库根目录运行 <code>npm run build</code> 后刷新本页。',
+      '<code>packages/annotator/dist/index.html</code> is missing. Run <code>npm run build</code> in the repository root, then reload this page.',
+    )}</p>
     <div class="actions">
-      <a class="btn" href="/">← 返回 point2ai 工作台</a>
+      <a class="btn" href="/">${tr('← 返回 point2ai 工作台', '← Back to the workbench')}</a>
     </div>
     <div id="stage-preview"></div>
   </main>
@@ -196,7 +197,7 @@ function renderFallbackAnnotatorHtml(): string {
     if (stage) {
       const box = document.getElementById('stage-preview');
       const p = document.createElement('p');
-      p.textContent = '已检测到暂存截图: ' + stage;
+      p.textContent = ${JSON.stringify(tr('已检测到暂存截图: ', 'Captured screenshot: '))} + stage;
       const img = document.createElement('img');
       img.src = '/api/staging/' + encodeURIComponent(stage) + '?raw=1';
       img.alt = stage;
@@ -296,10 +297,15 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         sseClients.delete(client);
       }
     }
-  }, 25_000);
+  }, 20_000);
   sseKeepaliveTimer.unref();
 
   const server = http.createServer(async (req, res) => {
+    const rejection = rejectUntrustedHubRequest(req, host);
+    if (rejection) {
+      sendJson(res, rejection.statusCode, { ok: false, error: rejection.error });
+      return;
+    }
     applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
@@ -328,6 +334,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
         sendJson(res, 200, {
           ok: true,
           service: 'point2ai-hub',
+          pid: process.pid,
           port: activePort,
           homeDir: store.homeDir,
           openCount: openBatches.length,
@@ -383,7 +390,11 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
       // POST /api/batches/:id/resolve
       const resolveMatch = pathname.match(/^\/api\/batches\/([^/]+)\/resolve$/);
       if (method === 'POST' && resolveMatch?.[1]) {
-        const idParam = decodeURIComponent(resolveMatch[1]);
+        const idParam = safeDecodeParam(resolveMatch[1]);
+        if (!idParam) {
+          sendJson(res, 400, { ok: false, error: 'Invalid batch ID' });
+          return;
+        }
         const body = (await readJsonBody(req, { allowEmpty: true })) as { resolvedBy?: unknown };
         const resolvedBy = typeof body?.resolvedBy === 'string' ? body.resolvedBy : undefined;
         const targetId = idParam === 'latest' ? undefined : idParam;
@@ -572,7 +583,11 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
       // GET /api/staging/:stageId
       const stagingMatch = pathname.match(/^\/api\/staging\/([^/]+)$/);
       if (method === 'GET' && stagingMatch?.[1]) {
-        const stageId = decodeURIComponent(stagingMatch[1]);
+        const stageId = safeDecodeParam(stagingMatch[1]);
+        if (!stageId) {
+          sendJson(res, 400, { ok: false, error: 'Invalid stage ID' });
+          return;
+        }
         const staged = await store.getStagedImage(stageId);
         if (!staged) {
           sendJson(res, 404, { ok: false, error: 'Staged image not found' });
@@ -595,7 +610,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
 
       // GET / -> Unified M3 Workbench
       if (method === 'GET' && pathname === '/') {
-        sendText(res, 200, 'text/html; charset=utf-8', renderWorkbenchHtml());
+        sendText(res, 200, 'text/html; charset=utf-8', renderWorkbenchHtml(requestLocale(req)));
         return;
       }
 
@@ -610,7 +625,7 @@ export function createHubServer(options: HubServerOptions = {}): HubServerInstan
       if (method === 'GET' && (pathname === '/annotate' || pathname === '/annotate/')) {
         const served = await tryServeAnnotatorAsset(res, annotatorDistDir, 'index.html');
         if (!served) {
-          sendText(res, 200, 'text/html; charset=utf-8', renderFallbackAnnotatorHtml());
+          sendText(res, 200, 'text/html; charset=utf-8', renderFallbackAnnotatorHtml(requestLocale(req)));
         }
         return;
       }

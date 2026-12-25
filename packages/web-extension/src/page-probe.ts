@@ -1,7 +1,19 @@
 import type { SourceLocation } from '@point2ai/protocol';
+import {
+  PROBE_ATTACH_EVENT,
+  PROBE_REQUEST_EVENT,
+  PROBE_RESPONSE_EVENT,
+  type ProbeRequestDetail,
+  type ProbeResponseDetail,
+} from './probe-protocol.js';
+import { parseOwnerStack, type StackFrame } from './source-frames.js';
+import type { ProbedSource } from './source-resolver.js';
+
+const PROBE_VERSION = 2;
+const MAX_FRAMES = 12;
 
 interface ProbeWindow extends Window {
-  __POINT2AI_PAGE_PROBE__?: boolean;
+  __POINT2AI_PAGE_PROBE__?: boolean | number;
 }
 
 interface ReactDebugSource {
@@ -12,9 +24,16 @@ interface ReactDebugSource {
 
 interface ReactFiber {
   type?: unknown;
+  /** React 18 and earlier, when the JSX transform embeds locations. */
   _debugSource?: ReactDebugSource;
+  /** React 19+: an Error captured where the JSX was created. */
+  _debugStack?: { stack?: unknown } | null;
   _debugOwner?: ReactFiber | null;
   return?: ReactFiber | null;
+  /** Owners rendered as Server Components are plain records instead of fibers. */
+  name?: unknown;
+  debugStack?: { stack?: unknown } | null;
+  owner?: ReactFiber | null;
 }
 
 interface Vue3Component {
@@ -58,7 +77,8 @@ function parseSourceAttr(raw: string, framework?: string): SourceLocation | unde
     };
   }
 
-  return { file: trimmed, framework };
+  // Generic attributes such as data-source are also used for unrelated values.
+  return /\.[a-z0-9]{1,8}$/i.test(trimmed) ? { file: trimmed, framework } : undefined;
 }
 
 function probeAttributes(el: Element): SourceLocation | undefined {
@@ -76,7 +96,7 @@ function probeAttributes(el: Element): SourceLocation | undefined {
       };
     }
 
-    for (const attr of ['data-source', 'data-loc', 'data-source-loc'] as const) {
+    for (const attr of ['data-v-inspector', 'data-source', 'data-loc', 'data-source-loc'] as const) {
       const val = current.getAttribute(attr);
       if (val) {
         const parsed = parseSourceAttr(val);
@@ -114,7 +134,7 @@ function getComponentName(type: unknown): string | undefined {
   return undefined;
 }
 
-function probeReactFiber(el: Element): SourceLocation | undefined {
+function probeReactFiber(el: Element): ProbedSource | undefined {
   const record = el as unknown as Record<string, unknown>;
   const fiberKey = Object.keys(record).find(
     (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'),
@@ -123,10 +143,12 @@ function probeReactFiber(el: Element): SourceLocation | undefined {
 
   let fiber = record[fiberKey] as ReactFiber | null | undefined;
   let componentName: string | undefined;
+  const frames: StackFrame[] = [];
 
   for (let step = 0; fiber && step < 25; step += 1) {
     if (!componentName) {
-      const candidate = getComponentName(fiber.type);
+      const candidate =
+        getComponentName(fiber.type) ?? (typeof fiber.name === 'string' ? fiber.name : undefined);
       if (candidate && /^[A-Z]/.test(candidate)) {
         componentName = candidate;
       }
@@ -135,29 +157,33 @@ function probeReactFiber(el: Element): SourceLocation | undefined {
     const src = fiber._debugSource;
     if (src && typeof src.fileName === 'string' && src.fileName.trim()) {
       return {
-        file: src.fileName.trim(),
-        line: typeof src.lineNumber === 'number' && src.lineNumber > 0 ? src.lineNumber : undefined,
-        column:
-          typeof src.columnNumber === 'number' && src.columnNumber > 0
-            ? src.columnNumber
-            : undefined,
-        componentName,
-        framework: 'react',
+        location: {
+          file: src.fileName.trim(),
+          line:
+            typeof src.lineNumber === 'number' && src.lineNumber > 0 ? src.lineNumber : undefined,
+          column:
+            typeof src.columnNumber === 'number' && src.columnNumber > 0
+              ? src.columnNumber
+              : undefined,
+          componentName,
+          framework: 'react',
+        },
       };
     }
 
-    fiber = fiber._debugOwner ?? fiber.return;
+    const stack = (fiber._debugStack ?? fiber.debugStack)?.stack;
+    if (typeof stack === 'string' && frames.length < MAX_FRAMES) {
+      frames.push(...parseOwnerStack(stack).slice(0, MAX_FRAMES - frames.length));
+    }
+
+    fiber = fiber._debugOwner ?? fiber.owner ?? fiber.return;
   }
 
-  if (componentName) {
-    return {
-      file: `<${componentName}>`,
-      componentName,
-      framework: 'react',
-    };
-  }
-
-  return undefined;
+  if (!componentName && frames.length === 0) return undefined;
+  return {
+    location: { componentName, framework: 'react' },
+    ...(frames.length > 0 ? { frames } : {}),
+  };
 }
 
 function probeVue(el: Element): SourceLocation | undefined {
@@ -207,20 +233,17 @@ function probeSvelte(el: Element): SourceLocation | undefined {
   return undefined;
 }
 
-function probeElement(el: Element): SourceLocation | undefined {
+function probeElement(el: Element): ProbedSource | undefined {
   const fromAttr = probeAttributes(el);
-  if (fromAttr) return fromAttr;
+  if (fromAttr) return { location: fromAttr };
 
   let current: Element | null = el;
   for (let depth = 0; current && depth < 5; depth += 1) {
-    const reactLoc = probeReactFiber(current);
-    if (reactLoc) return reactLoc;
+    const react = probeReactFiber(current);
+    if (react) return react;
 
-    const vueLoc = probeVue(current);
-    if (vueLoc) return vueLoc;
-
-    const svelteLoc = probeSvelte(current);
-    if (svelteLoc) return svelteLoc;
+    const location = probeVue(current) ?? probeSvelte(current);
+    if (location) return { location };
 
     current = current.parentElement;
   }
@@ -228,30 +251,37 @@ function probeElement(el: Element): SourceLocation | undefined {
   return undefined;
 }
 
+function onProbeRequest(event: Event): void {
+  const requestId = (event as CustomEvent<ProbeRequestDetail>).detail?.requestId;
+  if (!requestId || !/^[a-zA-Z0-9_-]+$/.test(requestId)) return;
+
+  let source: ProbedSource | undefined;
+  try {
+    // The event is composed, so this is the real element even inside an open shadow root.
+    source = probeElement(event.composedPath()[0] as Element);
+  } catch {
+    source = undefined;
+  }
+  document.dispatchEvent(
+    new CustomEvent<ProbeResponseDetail>(PROBE_RESPONSE_EVENT, { detail: { requestId, source } }),
+  );
+}
+
+function listen(doc: Document): void {
+  doc.addEventListener(PROBE_REQUEST_EVENT, onProbeRequest);
+  doc.addEventListener(PROBE_ATTACH_EVENT, (event) => {
+    try {
+      const inner = (event.composedPath()[0] as HTMLIFrameElement).contentDocument;
+      if (inner) listen(inner);
+    } catch {
+      // Cross-origin frame
+    }
+  });
+}
+
 (function initPageProbe() {
   const win = window as ProbeWindow;
-  if (win.__POINT2AI_PAGE_PROBE__) return;
-  win.__POINT2AI_PAGE_PROBE__ = true;
-
-  document.addEventListener('point2ai:probe-request', (event) => {
-    const detail = (event as CustomEvent<{ requestId?: string }>).detail;
-    const requestId = detail?.requestId;
-    if (!requestId || !/^[a-zA-Z0-9_-]+$/.test(requestId)) return;
-
-    let sourceLocation: SourceLocation | undefined;
-    try {
-      const target = document.querySelector(`[data-point2ai-probe="${requestId}"]`);
-      if (target) {
-        sourceLocation = probeElement(target);
-      }
-    } catch {
-      sourceLocation = undefined;
-    }
-
-    document.dispatchEvent(
-      new CustomEvent('point2ai:probe-response', {
-        detail: { requestId, sourceLocation },
-      }),
-    );
-  });
+  if (win.__POINT2AI_PAGE_PROBE__ === PROBE_VERSION) return;
+  win.__POINT2AI_PAGE_PROBE__ = PROBE_VERSION;
+  listen(document);
 })();

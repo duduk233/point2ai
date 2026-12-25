@@ -5,6 +5,7 @@
  * 3. Publishable packages do not declare private workspace dependencies (`@point2ai/*`) at runtime.
  * 4. Source, docs, and config files contain no unresolved merge conflict markers,
  *    stray standalone `debugger` statements, or personal `/Users/` paths in Markdown docs.
+ * 5. The extension's manifest and package versions match, since stores reject a repeated version.
  */
 import { access, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -118,14 +119,33 @@ async function scan(dir) {
   }
 }
 
-for (const rootFile of ['package.json', 'README.md', 'CONTRIBUTING.md']) {
+for (const rootFile of [
+  'package.json',
+  'README.md',
+  'README.zh-CN.md',
+  'CONTRIBUTING.md',
+  'PRIVACY.md',
+]) {
   const full = join(root, rootFile);
   if (await exists(full)) await checkFile(full);
 }
 if (await exists(join(root, '.github'))) await scan(join(root, '.github'));
 if (await exists(join(root, 'integrations'))) await scan(join(root, 'integrations'));
+if (await exists(join(root, 'docs'))) await scan(join(root, 'docs'));
 await scan(join(root, 'packages'));
 await scan(join(root, 'scripts'));
+
+const extensionDir = join(root, 'packages/web-extension');
+const [extensionPkg, extensionManifest] = await Promise.all(
+  ['package.json', 'manifest.json'].map(async (file) =>
+    JSON.parse(await readFile(join(extensionDir, file), 'utf8')),
+  ),
+);
+if (extensionPkg.version !== extensionManifest.version) {
+  failures.push(
+    `packages/web-extension: manifest.json is ${extensionManifest.version} but package.json is ${extensionPkg.version}`,
+  );
+}
 
 if (failures.length) {
   console.error('Verification failed:');

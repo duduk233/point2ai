@@ -8,6 +8,7 @@ import {
   type DshDeliverContext,
   type DshSessionListSnapshotLike,
   type LiveAnnotationDraftItem,
+  tr,
 } from './lightbox-utils';
 import stylesCss from './styles.css';
 
@@ -181,7 +182,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : '读取 point2ai 批注记录失败',
+          text: err instanceof Error ? err.message : tr('读取 point2ai 批注记录失败', 'Could not load point2ai annotations'),
         });
       } finally {
         setLoading(false);
@@ -199,8 +200,8 @@ function createHistoryPanel(ctx: DshPluginContext) {
       setNotice({
         kind: copied ? 'info' : 'error',
         text: copied
-          ? '当前未打开会话，已自动复制提示词到剪贴板，打开会话后粘贴即可'
-          : '当前未打开会话且剪贴板写入受限，请点「预览 / 复制」手动复制',
+          ? tr('当前未打开会话，已自动复制提示词到剪贴板，打开会话后粘贴即可', 'No session is open. The prompt is on your clipboard, paste it once you open one')
+          : tr('当前未打开会话且剪贴板写入受限，请点「预览 / 复制」手动复制', 'No session is open and the clipboard is blocked. Use Preview / Copy to copy by hand'),
       });
       return false;
     }, []);
@@ -246,7 +247,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : '读取批注详情失败',
+          text: err instanceof Error ? err.message : tr('读取批注详情失败', 'Could not load the annotation'),
         });
       } finally {
         setBusyId(null);
@@ -260,7 +261,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
         const data = await apiJson<BatchDetailPayload>(`/batches/${encodeURIComponent(card.id)}`);
         const src = data.assets?.originalUrl || card.assets?.originalUrl;
         if (!src) {
-          throw new Error('该批注没有关联的原图，无法重新框选');
+          throw new Error(tr('该批注没有关联的原图，无法重新框选', 'This annotation has no original image to edit'));
         }
         const initialItems: LiveAnnotationDraftItem[] = data.batch.items
           .filter((it) => it.target.kind === 'image' && it.target.px)
@@ -292,7 +293,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : '无法打开图片编辑',
+          text: err instanceof Error ? err.message : tr('无法打开图片编辑', 'Could not open the image editor'),
         });
       } finally {
         setBusyId(null);
@@ -310,7 +311,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : '填入批注失败',
+          text: err instanceof Error ? err.message : tr('填入批注失败', 'Could not insert the annotation'),
         });
       } finally {
         setBusyId(null);
@@ -329,7 +330,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : '标记失败',
+          text: err instanceof Error ? err.message : tr('标记失败', 'Could not mark it as done'),
         });
       } finally {
         setBusyId(null);
@@ -357,7 +358,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                 className: 'p2a-lb-preview-card',
                 role: 'dialog',
                 'aria-modal': 'true',
-                'aria-label': '预览提示词',
+                'aria-label': tr('预览提示词', 'Prompt preview'),
                 onClick: (e: MouseEvent) => e.stopPropagation(),
               },
               h(
@@ -366,15 +367,15 @@ function createHistoryPanel(ctx: DshPluginContext) {
                 h(
                   'div',
                   null,
-                  h('h3', { className: 'p2a-dsh-title' }, `提示词预览 · ${previewDoc.title}`),
-                  h('div', { className: 'p2a-dsh-subtitle' }, '可直接复制或填入当前会话输入框'),
+                  h('h3', { className: 'p2a-dsh-title' }, tr(`提示词预览 · ${previewDoc.title}`, `Prompt preview · ${previewDoc.title}`)),
+                  h('div', { className: 'p2a-dsh-subtitle' }, tr('可直接复制或填入当前会话输入框', 'Copy it, or insert it into the current session')),
                 ),
                 h(
                   'button',
                   {
                     type: 'button',
                     className: 'p2a-dsh-btn p2a-dsh-close',
-                    'aria-label': '关闭预览',
+                    'aria-label': tr('关闭预览', 'Close preview'),
                     onClick: () => setPreviewDoc(null),
                   },
                   '✕',
@@ -395,7 +396,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                     className: 'p2a-dsh-btn',
                     onClick: () => setPreviewDoc(null),
                   },
-                  '返回列表',
+                  tr('返回列表', 'Back to list'),
                 ),
                 h(
                   'button',
@@ -406,11 +407,11 @@ function createHistoryPanel(ctx: DshPluginContext) {
                       const ok = await copyTextSafe(previewDoc.markdown);
                       setNotice({
                         kind: ok ? 'info' : 'error',
-                        text: ok ? '已复制提示词到剪贴板' : '剪贴板写入受限，请全选文本复制',
+                        text: ok ? tr('已复制提示词到剪贴板', 'Prompt copied') : tr('剪贴板写入受限，请全选文本复制', 'The clipboard is blocked. Select the text and copy it'),
                       });
                     },
                   },
-                  '复制提示词',
+                  tr('复制提示词', 'Copy prompt'),
                 ),
                 h(
                   'button',
@@ -421,7 +422,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                       void deliverMarkdown(previewDoc.markdown, false);
                     },
                   },
-                  '填入输入框',
+                  tr('填入输入框', 'Insert into input'),
                 ),
               ),
             ),
@@ -431,9 +432,9 @@ function createHistoryPanel(ctx: DshPluginContext) {
       : null;
 
     const filterTabs: Array<{ key: BatchFilter; label: string }> = [
-      { key: 'all', label: `全部 (${batches.length})` },
-      { key: 'open', label: `待处理 (${openCount})` },
-      { key: 'resolved', label: `已完成 (${resolvedCount})` },
+      { key: 'all', label: tr(`全部 (${batches.length})`, `All (${batches.length})`) },
+      { key: 'open', label: tr(`待处理 (${openCount})`, `Open (${openCount})`) },
+      { key: 'resolved', label: tr(`已完成 (${resolvedCount})`, `Done (${resolvedCount})`) },
     ];
 
     return h(
@@ -449,13 +450,13 @@ function createHistoryPanel(ctx: DshPluginContext) {
           h(
             'div',
             null,
-            h('h2', { className: 'p2a-dsh-title' }, 'point2ai · 批注记录'),
+            h('h2', { className: 'p2a-dsh-title' }, tr('point2ai · 批注记录', 'point2ai · Annotations')),
             h(
               'div',
               { className: 'p2a-dsh-subtitle' },
               currentSessionId
-                ? `待处理 ${openCount} 批 · 点「填入输入框」自动回到当前会话`
-                : `待处理 ${openCount} 批 · 当前未选中会话，点「填入输入框」将自动复制提示词`,
+                ? tr(`待处理 ${openCount} 批 · 点「填入输入框」自动回到当前会话`, `${openCount} open · Insert into input takes you back to the session`)
+                : tr(`待处理 ${openCount} 批 · 当前未选中会话，点「填入输入框」将自动复制提示词`, `${openCount} open · No session selected, so the prompt is copied instead`),
             ),
           ),
         ),
@@ -464,7 +465,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
           { className: 'p2a-dsh-header-actions' },
           h(
             'div',
-            { className: 'p2a-filter-group', role: 'tablist', 'aria-label': '批注状态筛选' },
+            { className: 'p2a-filter-group', role: 'tablist', 'aria-label': tr('批注状态筛选', 'Filter by status') },
             filterTabs.map((tab) =>
               h(
                 'button',
@@ -488,7 +489,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
               disabled: loading,
               onClick: loadBatches,
             },
-            loading ? '刷新中…' : '刷新',
+            loading ? tr('刷新中…', 'Refreshing…') : tr('刷新', 'Refresh'),
           ),
           h(
             'button',
@@ -497,7 +498,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
               className: 'p2a-dsh-btn p2a-dsh-btn-tonal',
               onClick: () => ctx.layout?.selectPanel?.(null),
             },
-            '返回会话',
+            tr('返回会话', 'Back to session'),
           ),
         ),
       ),
@@ -522,17 +523,17 @@ function createHistoryPanel(ctx: DshPluginContext) {
                   'h4',
                   null,
                   batches.length === 0
-                    ? '暂无 UI 批注记录'
+                    ? tr('暂无 UI 批注记录', 'No annotations yet')
                     : filter === 'open'
-                      ? '没有待处理的批注'
-                      : '没有已完成的批注',
+                      ? tr('没有待处理的批注', 'Nothing open')
+                      : tr('没有已完成的批注', 'Nothing done yet'),
                 ),
                 h(
                   'p',
                   null,
                   batches.length === 0
-                    ? '在会话中点开任意图片点击「框选批注」，或使用浏览器插件 / 桌面截屏热键即可在此统一查看与重编。'
-                    : '你可以切换到「全部」查看历史记录，或回到会话继续新的标注。',
+                    ? tr('在会话中点开任意图片点击「框选批注」，或使用浏览器插件 / 桌面截屏热键即可在此统一查看与重编。', 'Open an image in a session and click Annotate, or use the browser extension or the screenshot hotkey. Everything shows up here.')
+                    : tr('你可以切换到「全部」查看历史记录，或回到会话继续新的标注。', 'Switch to All for the history, or go back to the session and mark something new.'),
                 ),
               )
             : filteredBatches.map((b) =>
@@ -549,19 +550,19 @@ function createHistoryPanel(ctx: DshPluginContext) {
                       h(
                         'div',
                         { className: 'p2a-dsh-batch-meta' },
-                        `${formatTimeShort(b.createdAt)} · 共 ${b.itemCount} 条批注`,
+                        tr(`${formatTimeShort(b.createdAt)} · 共 ${b.itemCount} 条批注`, `${formatTimeShort(b.createdAt)} · ${b.itemCount} item${b.itemCount === 1 ? '' : 's'}`),
                       ),
                     ),
                     h(
                       'div',
                       { className: 'p2a-dsh-chips' },
-                      h('span', { className: 'p2a-dsh-chip' }, b.mode === 'web' ? '网页元素' : '图像框选'),
+                      h('span', { className: 'p2a-dsh-chip' }, b.mode === 'web' ? tr('网页元素', 'Web page') : tr('图像框选', 'Image')),
                       h(
                         'span',
                         {
                           className: `p2a-dsh-chip ${b.status === 'open' ? 'is-open' : 'is-resolved'}`,
                         },
-                        b.status === 'open' ? '待处理' : '已完成',
+                        b.status === 'open' ? tr('待处理', 'Open') : tr('已完成', 'Done'),
                       ),
                     ),
                   ),
@@ -580,16 +581,16 @@ function createHistoryPanel(ctx: DshPluginContext) {
                           ? h('img', {
                               className: 'p2a-dsh-thumb',
                               src: b.assets.indexUrl,
-                              alt: '全局索引图',
-                              title: '带编号全局索引图',
+                              alt: tr('全局索引图', 'Index image'),
+                              title: tr('带编号全局索引图', 'Index image with numbers'),
                             })
                           : null,
                         b.assets?.originalUrl
                           ? h('img', {
                               className: 'p2a-dsh-thumb',
                               src: b.assets.originalUrl,
-                              alt: '干净原图',
-                              title: '无字干净原图',
+                              alt: tr('干净原图', 'Original'),
+                              title: tr('无字干净原图', 'Unmarked original'),
                             })
                           : null,
                         ...(b.assets?.cropUrls ?? []).slice(0, 3).map((cropUrl, idx) =>
@@ -597,8 +598,8 @@ function createHistoryPanel(ctx: DshPluginContext) {
                             key: cropUrl,
                             className: 'p2a-dsh-thumb',
                             src: cropUrl,
-                            alt: `切片 #${idx + 1}`,
-                            title: `含周边无字切片 #${idx + 1}`,
+                            alt: tr(`切片 #${idx + 1}`, `Crop #${idx + 1}`),
+                            title: tr(`含周边无字切片 #${idx + 1}`, `Unmarked crop #${idx + 1} with context`),
                           }),
                         ),
                       )
@@ -615,7 +616,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                             disabled: busyId === b.id,
                             onClick: () => void handleReEditImageBatch(b),
                           },
-                          '继续编辑',
+                          tr('继续编辑', 'Edit'),
                         )
                       : null,
                     h(
@@ -626,7 +627,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                         disabled: busyId === b.id,
                         onClick: () => void handlePreviewBatch(b),
                       },
-                      '预览 / 复制',
+                      tr('预览 / 复制', 'Preview / Copy'),
                     ),
                     h(
                       'button',
@@ -636,7 +637,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                         disabled: busyId === b.id,
                         onClick: () => void handleDeliver(b.id, false),
                       },
-                      '填入输入框',
+                      tr('填入输入框', 'Insert into input'),
                     ),
                     b.status === 'open'
                       ? h(
@@ -647,7 +648,7 @@ function createHistoryPanel(ctx: DshPluginContext) {
                             disabled: busyId === b.id,
                             onClick: () => void handleResolve(b.id),
                           },
-                          '标记已完成',
+                          tr('标记已完成', 'Mark as done'),
                         )
                       : null,
                   ),
@@ -693,7 +694,7 @@ export function factory(requireFn: (id: string) => unknown) {
             name: 'sidebar.panellist',
             id: PANEL_ID,
             order: 50,
-            label: '批注记录',
+            label: tr('批注记录', 'Annotations'),
           },
           SidebarPanelIcon,
         ),
