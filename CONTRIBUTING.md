@@ -1,6 +1,6 @@
 # Contributing to point2ai
 
-欢迎参与 `point2ai` 的开发与改进！
+欢迎参与 `point2ai` 的开发与改进！Issues and pull requests in English are welcome too.
 
 ## 开发环境要求
 
@@ -32,7 +32,11 @@ npm install
 # 2. 一键完成构建、全工作区类型检查、单元测试与发布清单校验
 POINT2AI_NO_CLIPBOARD=1 npm run check
 
-# 3. 打包验证
+# 3. 在真实 Chromium 中回归扩展的主要流程（需先构建）
+#    找不到浏览器时：npx playwright install chromium，或用 CHROMIUM_PATH 指定
+npm run test:e2e
+
+# 4. 打包验证
 npm pack -w dsh-plugin-point2ai --dry-run
 npm run pack -w @point2ai/web-extension
 ```
@@ -52,4 +56,9 @@ POINT2AI_NO_CLIPBOARD=1 npm run test --workspace=@point2ai/cli
 2. **原子写入与路径安全**：批注数据落盘于 `POINT2AI_HOME`（默认 `~/.point2ai`），HTTP 静态资产与批次读取必须严格校验标识符/文件名以防路径穿越。
 3. **跨包显式依赖**：跨工作区复用代码必须通过 `@point2ai/*` 工作区包名引入（禁止 `../../` 相对路径越包引用）。
 4. **Google Material 3 一致性**：UI（工作台、图像画布、DSH 插件、浏览器扩展浮层）遵循统一的 M3 语义色彩 Token 与 Light/Dark 自适应规范。
-5. **提交前检查**：请确保 `POINT2AI_NO_CLIPBOARD=1 npm run check` 全部通过，且文档中不包含个人本地绝对路径。
+5. **Hub 请求来源校验**：Hub 的 HTTP 接口统一经过 `packages/hub/src/request-guard.ts`，新增路由不要绕过它；挂在宿主应用里的路由使用其中的 `rejectCrossSiteRequest`。
+6. **批次文件是唯一数据源**：多个进程会同时读写同一个 `POINT2AI_HOME`，列表一律从 `batches/*.json` 得出，`index.json` 与 `latest.json` 只写不读。
+7. **网页坐标统一**：扩展里读取页面元素的位置请用 `dom-tree.ts` 的 `getViewportRect`，不要直接调用 `getBoundingClientRect`，否则 iframe 内的坐标会错位。
+8. **中英双语**：扩展的界面文案集中在 `packages/web-extension/src/i18n.ts`，提示词文案在 `packages/protocol/src/format-messages.ts`，其他包用 `tr('中文', 'English')` 把两种写法放在一起。新增文案两种语言都要写。
+9. **不泄露敏感信息**：写进提示词的 HTML、属性和网址必须先经过 `packages/protocol/src/redact.ts`。
+10. **提交前检查**：请确保 `POINT2AI_NO_CLIPBOARD=1 npm run check` 全部通过，且文档中不包含个人本地绝对路径。
